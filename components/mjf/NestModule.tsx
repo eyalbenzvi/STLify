@@ -10,13 +10,10 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MeshData } from "@/lib/geometry/meshData";
 import { downloadBlob } from "@/lib/export/download";
 import { StlImportError } from "@/lib/import/stl";
 import { runMjfJob, MjfJobCancelled, type MjfJobHandle } from "@/lib/mjf/client";
 import { buildQuantities } from "@/lib/mjf/cost";
-import { displayProxy } from "@/lib/mjf/displayMesh";
-import { massProperties } from "@/lib/mjf/massProperties";
 import {
   DEFAULT_DESIGN_RULES,
   DEFAULT_NEST_SETTINGS,
@@ -27,13 +24,14 @@ import {
   type MjfCostRates,
   type MjfNestSettings,
 } from "@/lib/mjf/profiles";
-import { UNIT_LABEL_HE, type LengthUnit } from "@/lib/mjf/units";
 import { buildNestPackage } from "@/lib/nesting/exportBuild";
 import { buildReportHtml, partColor } from "@/lib/nesting/report";
-import type { NestPart, NestResult, OrientationMode } from "@/lib/nesting/types";
-import { loadStlFile, normalizePartName, parseQuantityCsv, toMillimetres } from "@/lib/parts/intake";
+import type { NestPart, NestResult } from "@/lib/nesting/types";
+import { loadStlFile, normalizePartName, parseQuantityCsv } from "@/lib/parts/intake";
 import { NEST_POOL_KEY, PREP_HANDOFF_KEY, storeDelete, storeGet, storeSet } from "@/lib/parts/poolStore";
 import { MjfViewer, type ViewerInstances } from "./MjfViewer";
+import { NestPartsTable, PartThumb } from "./NestPartsTable";
+import { derive, dims, newId, proxyOf, type PoolPart } from "./nestPool";
 import {
   DropZone,
   JobProgress,
@@ -46,71 +44,9 @@ import {
   type StepDef,
 } from "./ModuleShell";
 
-interface PoolPart {
-  id: string;
-  name: string;
-  rawMesh: MeshData;
-  unit: LengthUnit;
-  /** True when the unit was guessed rather than taken as millimetres. */
-  unitGuessed: boolean;
-  quantity: number;
-  mandatory: boolean;
-  priority: number;
-  orientation: OrientationMode;
-  sameOrientation: boolean;
-  orderRef: string;
-  check: { errors: number; warns: number; maxSectionMm: number } | "pending" | "failed";
-}
-
-interface Derived {
-  mesh: MeshData;
-  display: MeshData;
-  sizeMm: { x: number; y: number; z: number };
-  volumeMm3: number;
-}
-
 type StepId = "parts" | "settings" | "run" | "result" | "export";
 
-const ORIENTATION_OPTIONS: { value: OrientationMode; labelHe: string; hintHe: string }[] = [
-  { value: "free", labelHe: "חופשי", hintHe: "המערכת בוחרת את הכיוון הצפוף ביותר" },
-  { value: "flat", labelHe: "שוכב", hintHe: "הממד הקטן ביותר כלפי מעלה" },
-  { value: "upright", labelHe: "עומד", hintHe: "הממד הגדול ביותר כלפי מעלה" },
-  { value: "zOnly", labelHe: "סיבוב אופקי בלבד", hintHe: "כפי שנטען, עם סיבוב סביב הציר האנכי" },
-  { value: "locked", labelHe: "נעול", hintHe: "בדיוק כפי שנטען" },
-];
-
 const machine = getMjfMachine("hpJetFusion5620");
-
-/**
- * Millimetre mesh, display proxy and size of a pool part. Cached per source
- * mesh and unit at module level: it is pure derived data, and recomputing a
- * 50,000-triangle conversion on every render of the table would be absurd.
- */
-/** Display proxies of composite (cage) meshes, which exist only in a result. */
-const proxyCache = new WeakMap<MeshData, MeshData>();
-function proxyOf(mesh: MeshData): MeshData {
-  let proxy = proxyCache.get(mesh);
-  if (!proxy) proxyCache.set(mesh, (proxy = displayProxy(mesh, 6000)));
-  return proxy;
-}
-
-const derivedCache = new WeakMap<MeshData, Map<LengthUnit, Derived>>();
-function derive(p: { rawMesh: MeshData; unit: LengthUnit }): Derived {
-  let byUnit = derivedCache.get(p.rawMesh);
-  if (!byUnit) derivedCache.set(p.rawMesh, (byUnit = new Map()));
-  let value = byUnit.get(p.unit);
-  if (!value) {
-    const mesh = toMillimetres(p.rawMesh, p.unit);
-    const props = massProperties(mesh);
-    value = { mesh, display: displayProxy(mesh, 3000), sizeMm: props.sizeMm, volumeMm3: props.volumeMm3 };
-    byUnit.set(p.unit, value);
-  }
-  return value;
-}
-let idCounter = 0;
-const newId = (): string => `p${Date.now().toString(36)}${(idCounter++).toString(36)}`;
-const dims = (s: { x: number; y: number; z: number }): string =>
-  `${s.x.toFixed(0)}×${s.y.toFixed(0)}×${s.z.toFixed(0)}`;
 
 /** Column-major 4×4 from a row-major 3×3 rotation and a translation. */
 function placementMatrix(r: number[], t: [number, number, number], out: Float32Array, offset: number): void {
@@ -148,6 +84,7 @@ export function NestModule() {
   const [activeBuild, setActiveBuild] = useState(0);
   const [clip, setClip] = useState<number | null>(null);
   const [restored, setRestored] = useState(false);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [carriers, setCarriers] = useState({ instanced3mf: true, flat3mf: true, stlZip: true });
   const handle = useRef<MjfJobHandle<NestResult> | null>(null);
@@ -250,7 +187,7 @@ export function NestModule() {
       if (guessed.length > 0) {
         notes.push({
           tone: "warn",
-          text: `${guessed.length} חלקים נראו קטנים מאוד והומרו אוטומטית למילימטרים. בדקו את עמודת היחידות בשורות המסומנות.`,
+          text: `${guessed.length} חלקים נראו קטנים מאוד והומרו אוטומטית למילימטרים. בדקו את היחידות בשורות המסומנות בכתום.`,
         });
       }
       setPool((list) => [...list, ...added]);
@@ -463,6 +400,34 @@ export function NestModule() {
     </label>
   );
 
+  // The part under the pointer in the table, shown large: a 56 px thumbnail
+  // identifies a part, it does not let you inspect one.
+  const previewPart = pool.find((p) => p.id === previewId) ?? pool[0] ?? null;
+  const previewCard = previewPart
+    ? (() => {
+        const d = derive(previewPart);
+        return (
+          <section className="rounded-lg border border-slate-200 p-3" data-testid="nest-preview" aria-label="תצוגה מקדימה של החלק">
+            <div className="flex justify-center rounded-md bg-slate-50">
+              <PartThumb part={previewPart} colorIndex={pool.indexOf(previewPart)} size={220} />
+            </div>
+            <p className="mt-2 break-all text-start text-sm font-bold text-slate-800" dir="ltr">
+              {previewPart.name}
+            </p>
+            <dl className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-sm">
+              <dt className="text-slate-500">מידות</dt>
+              <dd dir="ltr" className="text-end">{dims(d.sizeMm)} mm</dd>
+              <dt className="text-slate-500">נפח</dt>
+              <dd>{(d.volumeMm3 / 1000).toFixed(1)} סמ״ק</dd>
+              <dt className="text-slate-500">משקל ליחידה</dt>
+              <dd>{((d.volumeMm3 / 1000) * material.partDensityGCm3).toFixed(1)} ג׳</dd>
+            </dl>
+            <p className="mt-1 text-xs text-slate-400">העבירו את העכבר על שורה בטבלה כדי לראות חלק אחר.</p>
+          </section>
+        );
+      })()
+    : null;
+
   let panel: React.ReactNode;
   if (step === "parts") {
     panel = (
@@ -500,6 +465,7 @@ export function NestModule() {
             >
               נקה את כל הרשימה
             </SecondaryButton>
+            {previewCard}
           </>
         )}
       </div>
@@ -724,128 +690,25 @@ export function NestModule() {
   // --- Main area -----------------------------------------------------------
   const showTable = step === "parts" || step === "settings";
   const view = showTable ? (
-    <div className="h-full overflow-auto p-4">
-      {pool.length === 0 ? (
-        <div className="flex h-full items-center justify-center text-sm text-slate-400">הטבלה תופיע כאן אחרי טעינת חלקים</div>
-      ) : (
-        <table className="w-full border-collapse bg-white text-sm shadow-sm" data-testid="nest-table">
-          <thead>
-            <tr className="bg-slate-50 text-xs text-slate-500">
-              <th className="border border-slate-200 px-2 py-2 text-start">חלק</th>
-              <th className="border border-slate-200 px-2 py-2 text-start">מידות (מ״מ)</th>
-              <th className="border border-slate-200 px-2 py-2 text-start">יחידות</th>
-              <th className="border border-slate-200 px-2 py-2 text-start">כמות</th>
-              <th className="border border-slate-200 px-2 py-2 text-start">חובה</th>
-              <th className="border border-slate-200 px-2 py-2 text-start">עדיפות</th>
-              <th className="border border-slate-200 px-2 py-2 text-start">כיוון הדפסה</th>
-              <th className="border border-slate-200 px-2 py-2 text-start">הזמנה</th>
-              <th className="border border-slate-200 px-2 py-2 text-start">בדיקה</th>
-              <th className="border border-slate-200 px-2 py-2" />
-            </tr>
-          </thead>
-          <tbody>
-            {pool.map((p, i) => {
-              const d = derive(p);
-              const tooBig = Math.max(d.sizeMm.x, d.sizeMm.y, d.sizeMm.z) > 700;
-              return (
-                <tr key={p.id} data-testid="nest-row" className={p.unitGuessed ? "bg-amber-50/50" : ""}>
-                  <td className="border border-slate-200 px-2 py-1.5">
-                    <span className="me-2 inline-block h-3 w-3 rounded-sm align-middle" style={{ background: partColor(i) }} />
-                    <span className="break-all">{p.name}</span>
-                  </td>
-                  <td className="border border-slate-200 px-2 py-1.5" dir="ltr" data-testid="nest-row-dims">
-                    {dims(d.sizeMm)}
-                    {tooBig && <span className="ms-1 text-red-600" title="גדול מהתא">!</span>}
-                  </td>
-                  <td className="border border-slate-200 px-2 py-1.5">
-                    <select
-                      aria-label={`יחידות של ${p.name}`}
-                      className="rounded border border-slate-300 px-1 py-1 text-xs"
-                      value={p.unit}
-                      data-testid="nest-row-unit"
-                      onChange={(e) => {
-                        update(p.id, { unit: e.target.value as LengthUnit, unitGuessed: false, check: "pending" });
-                        queueCheck({ ...p, unit: e.target.value as LengthUnit });
-                      }}
-                    >
-                      {(Object.keys(UNIT_LABEL_HE) as LengthUnit[]).map((u) => (
-                        <option key={u} value={u}>{UNIT_LABEL_HE[u]}</option>
-                      ))}
-                    </select>
-                    {p.unitGuessed && <span className="ms-1 text-xs text-amber-700">זוהה אוטומטית</span>}
-                  </td>
-                  <td className="border border-slate-200 px-2 py-1.5">
-                    <input
-                      type="number"
-                      dir="ltr"
-                      min={0}
-                      max={100000}
-                      aria-label={`כמות של ${p.name}`}
-                      className="w-20 rounded border border-slate-300 px-1 py-1"
-                      value={p.quantity}
-                      data-testid="nest-row-qty"
-                      onChange={(e) => update(p.id, { quantity: Math.max(0, Math.min(100000, Math.floor(Number(e.target.value) || 0))) })}
-                    />
-                  </td>
-                  <td className="border border-slate-200 px-2 py-1.5 text-center">
-                    <input type="checkbox" aria-label={`חובה: ${p.name}`} checked={p.mandatory} data-testid="nest-row-mandatory" onChange={(e) => update(p.id, { mandatory: e.target.checked })} />
-                  </td>
-                  <td className="border border-slate-200 px-2 py-1.5">
-                    <select aria-label={`עדיפות של ${p.name}`} className="rounded border border-slate-300 px-1 py-1 text-xs" value={p.priority} onChange={(e) => update(p.id, { priority: Number(e.target.value) })}>
-                      <option value={5}>5 · דחוף</option>
-                      <option value={4}>4</option>
-                      <option value={3}>3 · רגיל</option>
-                      <option value={2}>2</option>
-                      <option value={1}>1 · מילוי</option>
-                    </select>
-                  </td>
-                  <td className="border border-slate-200 px-2 py-1.5">
-                    <select
-                      aria-label={`כיוון הדפסה של ${p.name}`}
-                      className="rounded border border-slate-300 px-1 py-1 text-xs"
-                      value={p.orientation}
-                      data-testid="nest-row-orientation"
-                      title={ORIENTATION_OPTIONS.find((o) => o.value === p.orientation)?.hintHe}
-                      onChange={(e) => update(p.id, { orientation: e.target.value as OrientationMode })}
-                    >
-                      {ORIENTATION_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value} title={o.hintHe}>{o.labelHe}</option>
-                      ))}
-                    </select>
-                    <label className="mt-1 flex items-center gap-1 text-xs text-slate-500">
-                      <input type="checkbox" checked={p.sameOrientation} onChange={(e) => update(p.id, { sameOrientation: e.target.checked })} />
-                      זהה לכל העותקים
-                    </label>
-                  </td>
-                  <td className="border border-slate-200 px-2 py-1.5">
-                    <input aria-label={`הזמנה של ${p.name}`} className="w-24 rounded border border-slate-300 px-1 py-1 text-xs" value={p.orderRef} onChange={(e) => update(p.id, { orderRef: e.target.value })} />
-                  </td>
-                  <td className="border border-slate-200 px-2 py-1.5 text-xs" data-testid="nest-row-check">
-                    {p.check === "pending" ? (
-                      <span className="text-slate-400">בבדיקה…</span>
-                    ) : p.check === "failed" ? (
-                      <span className="text-slate-400">לא נבדק</span>
-                    ) : p.check.errors > 0 ? (
-                      <button type="button" className="text-red-700 underline" onClick={() => void openInPrep(p)}>{p.check.errors} בעיות חוסמות</button>
-                    ) : p.check.warns > 0 ? (
-                      <button type="button" className="text-amber-700 underline" onClick={() => void openInPrep(p)}>{p.check.warns} הערות</button>
-                    ) : (
-                      <span className="text-emerald-700">תקין</span>
-                    )}
-                  </td>
-                  <td className="border border-slate-200 px-2 py-1.5 text-center">
-                    <button type="button" aria-label={`הסר את ${p.name}`} className="rounded px-2 py-1 text-slate-400 hover:bg-red-50 hover:text-red-600" onClick={() => {
-                      setPool((list) => list.filter((q) => q.id !== p.id));
-                      setResult(null);
-                    }}>✕</button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      )}
-    </div>
+    <NestPartsTable
+      pool={pool}
+      onUpdate={update}
+      onUnitChange={(part, unit) => {
+        update(part.id, { unit, unitGuessed: false, check: "pending" });
+        queueCheck({ ...part, unit });
+      }}
+      onRemove={(id) => {
+        setPool((list) => list.filter((q) => q.id !== id));
+        setResult(null);
+      }}
+      onOpenInPrep={(part) => void openInPrep(part)}
+      onPreview={setPreviewId}
+      previewId={previewPart?.id ?? null}
+      onSetAllQuantities={(quantity) => {
+        setPool((list) => list.map((q) => ({ ...q, quantity })));
+        setResult(null);
+      }}
+    />
   ) : (
     <MjfViewer
       chamberMm={machine.buildVolumeMm}

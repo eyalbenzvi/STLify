@@ -131,3 +131,26 @@ describe("adviseOrientation", () => {
     expect(options.every((o) => o.orientationIndex >= 0)).toBe(true);
   });
 });
+
+describe("thumbnail projection", () => {
+  it("keeps only the three faces of a box that face the camera", async () => {
+    const { projectForThumbnail, middleEllipsis } = await import("../thumbnail");
+    const g = projectForThumbnail(boxMesh(40, 20, 10));
+    expect(g.count).toBe(6);
+    for (const v of g.triangles) {
+      expect(v).toBeGreaterThanOrEqual(-1e-6);
+      expect(v).toBeLessThanOrEqual(1 + 1e-6);
+    }
+    for (const s of g.shade) {
+      expect(s).toBeGreaterThan(0.3);
+      expect(s).toBeLessThanOrEqual(1);
+    }
+    // Three faces, three different brightnesses: that is what reads as 3D.
+    expect(new Set(Array.from(g.shade, (s) => s.toFixed(3))).size).toBe(3);
+    expect(middleEllipsis("short.stl", 20)).toBe("short.stl");
+    const cut = middleEllipsis("trimesh_adis16480_housing_rev12.stl", 22);
+    expect(cut.length).toBeLessThanOrEqual(22);
+    expect(cut.startsWith("trimesh_adis")).toBe(true);
+    expect(cut.endsWith("rev12.stl")).toBe(true);
+  });
+});

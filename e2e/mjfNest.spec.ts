@@ -54,6 +54,33 @@ test("loads parts, converts units, nests them and exports a package", async ({ p
   await rows.nth(1).getByTestId("nest-row-qty").fill("10");
   await expect(page.getByTestId("kpi-copies")).toHaveText("17");
 
+  // Every row shows a drawn preview of the part, the name stays on one line,
+  // and the side panel shows the hovered part large.
+  const thumb = rows.nth(0).locator("img").first();
+  await expect(thumb).toBeVisible();
+  expect(await thumb.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(112);
+  const nameBox = await rows.nth(0).getByTestId("nest-row-name").boundingBox();
+  expect(nameBox?.height ?? 99).toBeLessThan(30);
+  await rows.nth(2).hover();
+  await expect(page.getByTestId("nest-preview")).toContainText("trimesh_plate_holes.stl");
+
+  // Number entry: typing replaces the value, an empty field does not snap
+  // back mid-edit, and the stepper adds one.
+  const qty = rows.nth(2).getByTestId("nest-row-qty");
+  await qty.click();
+  await page.keyboard.type("25");
+  await expect(qty).toHaveValue("25");
+  await qty.press("Backspace");
+  await qty.press("Backspace");
+  await expect(qty).toHaveValue("");
+  await page.keyboard.type("3");
+  await qty.press("Enter");
+  await expect(qty).toHaveValue("3");
+  await rows.nth(2).getByRole("button", { name: /^הפחת/ }).click();
+  await rows.nth(2).getByRole("button", { name: /^הפחת/ }).click();
+  await expect(qty).toHaveValue("1");
+  await expect(page.getByTestId("kpi-copies")).toHaveText("17");
+
   await page.getByTestId("nest-to-settings").click();
   await page.getByTestId("nest-budget").fill("0");
   await page.getByTestId("nest-start").click();

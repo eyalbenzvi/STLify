@@ -192,19 +192,29 @@ function ChamberOutline({ size, floor }: { size: { x: number; y: number; z: numb
     box.dispose();
     return edges;
   }, [size.x, size.y, size.z]);
+  // The chamber floor as a grid of lines, never a surface: a filled floor
+  // hides the bottom of the build from exactly the angle one looks from to
+  // check what sits on it.
+  const grid = useMemo(() => {
+    const step = 50;
+    const pts: number[] = [];
+    for (let x = step; x < size.x; x += step) pts.push(x, 0, 0, x, size.y, 0);
+    for (let y = step; y < size.y; y += step) pts.push(0, y, 0, size.x, y, 0);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+    return g;
+  }, [size.x, size.y]);
   useEffect(() => () => geometry.dispose(), [geometry]);
+  useEffect(() => () => grid.dispose(), [grid]);
   return (
     <>
       <lineSegments geometry={geometry}>
         <lineBasicMaterial color="#64748b" />
       </lineSegments>
-      {/* Seen from above only: from below the floor would hide the very
-          thing being inspected. A single part gets no floor at all. */}
       {floor && (
-        <mesh position={[size.x / 2, size.y / 2, -0.2]}>
-          <planeGeometry args={[size.x, size.y]} />
-          <meshBasicMaterial color="#e2e8f0" side={THREE.FrontSide} />
-        </mesh>
+        <lineSegments geometry={grid}>
+          <lineBasicMaterial color="#cbd5e1" />
+        </lineSegments>
       )}
     </>
   );
@@ -298,6 +308,8 @@ export function MjfViewer(props: MjfViewerProps) {
       <ambientLight intensity={0.75} />
       <directionalLight position={[-300, -500, 900]} intensity={1.6} />
       <directionalLight position={[500, 400, 300]} intensity={0.6} />
+      {/* From underneath, so a build viewed from below is not a silhouette. */}
+      <directionalLight position={[200, 300, -800]} intensity={0.9} />
       <ClippingSwitch enabled={plane !== null} />
       <ChamberOutline size={chamberMm} floor={!part} />
       {part && (

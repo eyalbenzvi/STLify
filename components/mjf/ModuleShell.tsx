@@ -8,7 +8,7 @@
  */
 
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 export interface StepDef {
   id: string;
@@ -199,6 +199,83 @@ export function Notice(props: { tone: "error" | "warn" | "info" | "ok"; children
   );
 }
 
+/**
+ * The typing behaviour every number field here shares.
+ *
+ * A number input that is clamped on every keystroke fights the person using
+ * it: clearing the field snaps it back to the minimum, so "12" cannot be
+ * typed into a field whose minimum is 5, and deleting a digit to correct it
+ * leaves a stray "0" in front of what is typed next. So the field keeps what
+ * was TYPED as a draft while it has focus, passes a value on only when it is
+ * a valid one, and tidies up (clamp, or revert if unreadable) on blur or
+ * Enter. Focusing selects the content, so typing replaces it.
+ */
+function useNumberDraft(options: {
+  value: number;
+  onChange: (v: number) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  integer?: boolean;
+}) {
+  const { value, onChange, min = -Infinity, max = Infinity, step = 1, integer } = options;
+  const [draft, setDraft] = useState<string | null>(null);
+  const parse = (text: string): number | null => {
+    const v = Number(text.replace(",", ".").trim());
+    if (text.trim() === "" || !Number.isFinite(v)) return null;
+    return integer ? Math.round(v) : v;
+  };
+  const clamp = (v: number): number => Math.min(max, Math.max(min, v));
+  const commit = (): void => {
+    if (draft === null) return;
+    const v = parse(draft);
+    if (v !== null) onChange(clamp(v));
+    setDraft(null);
+  };
+  const nudge = (direction: 1 | -1): void => {
+    const base = draft !== null ? (parse(draft) ?? value) : value;
+    // Round away float dust from repeated 0.1 steps.
+    const next = clamp(Math.round((base + direction * step) * 1e6) / 1e6);
+    setDraft(null);
+    onChange(next);
+  };
+  return {
+    nudge,
+    inputProps: {
+      type: "text" as const,
+      inputMode: (integer ? "numeric" : "decimal") as "numeric" | "decimal",
+      dir: "ltr" as const,
+      autoComplete: "off",
+      value: draft ?? (Number.isFinite(value) ? String(value) : ""),
+      onFocus: (e: React.FocusEvent<HTMLInputElement>) => e.target.select(),
+      onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+        const text = e.target.value;
+        // Digits, one separator, a leading minus: nothing else is a number.
+        if (!/^-?\d*[.,]?\d*$/.test(text)) return;
+        setDraft(text);
+        const v = parse(text);
+        // In range: apply at once, so totals follow the typing.
+        if (v !== null && v >= min && v <= max) onChange(v);
+      },
+      onBlur: commit,
+      onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => {
+        if (e.key === "Enter") {
+          commit();
+          e.currentTarget.select();
+        } else if (e.key === "Escape") {
+          setDraft(null);
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          nudge(1);
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          nudge(-1);
+        }
+      },
+    },
+  };
+}
+
 /** A labelled number input with its unit shown, per the "numbers with units" rule. */
 export function NumberInput(props: {
   labelHe: string;
@@ -211,29 +288,55 @@ export function NumberInput(props: {
   hintHe?: string;
   testId?: string;
 }) {
+  const { inputProps } = useNumberDraft(props);
   return (
     <label className="flex flex-col gap-1 text-sm">
       <span className="text-slate-600">{props.labelHe}</span>
       <span className="flex items-center gap-2">
         <input
-          type="number"
-          dir="ltr"
-          className="w-28 rounded-md border border-slate-300 px-2 py-1.5 text-sm"
-          value={Number.isFinite(props.value) ? props.value : ""}
-          min={props.min}
-          max={props.max}
-          step={props.step ?? 1}
+          {...inputProps}
+          className="w-28 rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
           data-testid={props.testId}
-          onChange={(e) => {
-            const v = Number(e.target.value);
-            if (!Number.isFinite(v)) return;
-            props.onChange(Math.min(props.max ?? Infinity, Math.max(props.min ?? -Infinity, v)));
-          }}
         />
         {props.unitHe && <span className="text-xs text-slate-500">{props.unitHe}</span>}
       </span>
       {props.hintHe && <span className="text-xs leading-snug text-slate-400">{props.hintHe}</span>}
     </label>
+  );
+}
+
+/**
+ * Whole-number field with − and + buttons: the control for "how many".
+ * The buttons are big enough to hit and the field in the middle still takes
+ * typing, so both "three more" and "make it 250" are one gesture.
+ */
+export function QuantityStepper(props: {
+  value: number;
+  onChange: (v: number) => void;
+  min?: number;
+  max?: number;
+  ariaLabel: string;
+  testId?: string;
+}) {
+  const { inputProps, nudge } = useNumberDraft({ ...props, integer: true, step: 1 });
+  const min = props.min ?? 0;
+  const max = props.max ?? Infinity;
+  const button = "flex h-8 w-8 flex-none items-center justify-center text-lg leading-none text-slate-600 hover:bg-slate-100 disabled:text-slate-300 disabled:hover:bg-transparent";
+  return (
+    <span className="inline-flex items-stretch overflow-hidden rounded-md border border-slate-300 bg-white focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-200" dir="ltr">
+      <button type="button" className={button} aria-label={`הפחת: ${props.ariaLabel}`} disabled={props.value <= min} onClick={() => nudge(-1)}>
+        −
+      </button>
+      <input
+        {...inputProps}
+        aria-label={props.ariaLabel}
+        data-testid={props.testId}
+        className="w-14 border-x border-slate-200 text-center text-sm font-bold focus:outline-none"
+      />
+      <button type="button" className={button} aria-label={`הוסף: ${props.ariaLabel}`} disabled={props.value >= max} onClick={() => nudge(1)}>
+        +
+      </button>
+    </span>
   );
 }
 

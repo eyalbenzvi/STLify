@@ -1,0 +1,75 @@
+/**
+ * The nesting module's part pool: the row model, and the data derived from
+ * a row's source mesh.
+ */
+
+import type { MeshData } from "@/lib/geometry/meshData";
+import { displayProxy } from "@/lib/mjf/displayMesh";
+import { massProperties } from "@/lib/mjf/massProperties";
+import type { LengthUnit } from "@/lib/mjf/units";
+import type { OrientationMode } from "@/lib/nesting/types";
+import { toMillimetres } from "@/lib/parts/intake";
+
+export interface PoolPart {
+  id: string;
+  name: string;
+  rawMesh: MeshData;
+  unit: LengthUnit;
+  /** True when the unit was guessed rather than taken as millimetres. */
+  unitGuessed: boolean;
+  quantity: number;
+  mandatory: boolean;
+  priority: number;
+  orientation: OrientationMode;
+  sameOrientation: boolean;
+  orderRef: string;
+  check: { errors: number; warns: number; maxSectionMm: number } | "pending" | "failed";
+}
+
+export interface Derived {
+  mesh: MeshData;
+  display: MeshData;
+  sizeMm: { x: number; y: number; z: number };
+  volumeMm3: number;
+}
+
+export const ORIENTATION_OPTIONS: { value: OrientationMode; labelHe: string; hintHe: string }[] = [
+  { value: "free", labelHe: "חופשי", hintHe: "המערכת בוחרת את הכיוון הצפוף ביותר" },
+  { value: "flat", labelHe: "שוכב", hintHe: "הממד הקטן ביותר כלפי מעלה" },
+  { value: "upright", labelHe: "עומד", hintHe: "הממד הגדול ביותר כלפי מעלה" },
+  { value: "zOnly", labelHe: "סיבוב אופקי בלבד", hintHe: "כפי שנטען, עם סיבוב סביב הציר האנכי" },
+  { value: "locked", labelHe: "נעול", hintHe: "בדיוק כפי שנטען" },
+];
+
+/** Display proxies of composite (cage) meshes, which exist only in a result. */
+const proxyCache = new WeakMap<MeshData, MeshData>();
+export function proxyOf(mesh: MeshData): MeshData {
+  let proxy = proxyCache.get(mesh);
+  if (!proxy) proxyCache.set(mesh, (proxy = displayProxy(mesh, 6000)));
+  return proxy;
+}
+
+/**
+ * Millimetre mesh, display proxy and size of a pool part. Cached per source
+ * mesh and unit at module level: it is pure derived data, and recomputing a
+ * 50,000-triangle conversion on every render of the table would be absurd.
+ */
+const derivedCache = new WeakMap<MeshData, Map<LengthUnit, Derived>>();
+export function derive(p: { rawMesh: MeshData; unit: LengthUnit }): Derived {
+  let byUnit = derivedCache.get(p.rawMesh);
+  if (!byUnit) derivedCache.set(p.rawMesh, (byUnit = new Map()));
+  let value = byUnit.get(p.unit);
+  if (!value) {
+    const mesh = toMillimetres(p.rawMesh, p.unit);
+    const props = massProperties(mesh);
+    value = { mesh, display: displayProxy(mesh, 3000), sizeMm: props.sizeMm, volumeMm3: props.volumeMm3 };
+    byUnit.set(p.unit, value);
+  }
+  return value;
+}
+
+let idCounter = 0;
+export const newId = (): string => `p${Date.now().toString(36)}${(idCounter++).toString(36)}`;
+
+export const dims = (s: { x: number; y: number; z: number }): string =>
+  `${s.x.toFixed(0)}×${s.y.toFixed(0)}×${s.z.toFixed(0)}`;
