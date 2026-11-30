@@ -15,7 +15,8 @@
     "typecheck": "tsc --noEmit",
     "test:e2e": "playwright test",
     "batch": "tsx cli/batch.ts",
-    "nest": "tsx cli/nest.ts"
+    "nest": "tsx cli/nest.ts",
+    "nest:replay": "tsx cli/nestReplay.ts"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.8",

@@ -31,6 +31,7 @@ import {
   type MjfNestSettings,
 } from "@/lib/mjf/profiles";
 import { renderThumbnail } from "@/lib/mjf/thumbnail";
+import { buildNestDebugPackage, nestDebugSnapshot, type NestDebugInput } from "@/lib/nesting/debug";
 import { buildNestPackage } from "@/lib/nesting/exportBuild";
 import { buildId, buildReportHtml, partColor } from "@/lib/nesting/report";
 import type { NestPart, NestResult } from "@/lib/nesting/types";
@@ -398,6 +399,9 @@ export function NestModule() {
     };
   }, [runStartedAt]);
 
+  /** Exactly what the last run was given, for the debug file. */
+  const lastRun = useRef<NestDebugInput | null>(null);
+  const [debugNote, setDebugNote] = useState<string | null>(null);
   const start = useCallback(() => {
     if (handle.current) return;
     const parts: NestPart[] = pool
@@ -419,6 +423,14 @@ export function NestModule() {
         };
       });
     if (parts.length === 0) return;
+    lastRun.current = {
+      parts,
+      machine,
+      settings,
+      maxBuilds: scope === "next" ? 1 : undefined,
+      materialId,
+      units: Object.fromEntries(pool.map((p) => [p.id, p.unit])),
+    };
     setStepRaw("run");
     setResult(null);
     setActiveBuild(0);
@@ -454,7 +466,7 @@ export function NestModule() {
         handle.current = null;
         setJob(null);
       });
-  }, [pool, settings, scope]);
+  }, [pool, settings, scope, materialId]);
 
   // --- Result --------------------------------------------------------------
   const build = result?.builds[Math.min(activeBuild, (result?.builds.length ?? 1) - 1)] ?? null;
@@ -558,6 +570,51 @@ export function NestModule() {
         orientation: p.orientation, volumeMm3: d.volumeMm3, orderRef: p.orderRef || undefined,
       };
     });
+
+  // --- Debug file ---------------------------------------------------------
+  const debugSnapshot = () => {
+    if (!lastRun.current) return null;
+    const nav = navigator as Navigator & { deviceMemory?: number };
+    return nestDebugSnapshot(
+      {
+        ...lastRun.current,
+        app: { commit: process.env.NEXT_PUBLIC_COMMIT || null, page: window.location.pathname },
+        device: { userAgent: nav.userAgent, cores: nav.hardwareConcurrency, memoryGb: nav.deviceMemory },
+      },
+      result
+    );
+  };
+  const copyDebug = async (): Promise<void> => {
+    const snap = debugSnapshot();
+    if (!snap) return setDebugNote("אין ריצה מתועדת. הריצו את הקינון שוב ואז נסו שנית.");
+    const text = JSON.stringify(snap);
+    try {
+      await navigator.clipboard.writeText(text);
+      setDebugNote("הנתונים הועתקו. הדביקו אותם בהודעה למפתח.");
+    } catch {
+      downloadBlob(new Blob([text], { type: "application/json" }), "nest-debug.json");
+      setDebugNote("ההעתקה נחסמה בדפדפן, אז הנתונים ירדו כקובץ nest-debug.json.");
+    }
+  };
+  const downloadDebug = async (): Promise<void> => {
+    const snap = debugSnapshot();
+    if (!snap || !lastRun.current) return setDebugNote("אין ריצה מתועדת. הריצו את הקינון שוב ואז נסו שנית.");
+    downloadBlob(await buildNestDebugPackage(snap, lastRun.current.parts), "nest-debug.zip");
+    setDebugNote("הקובץ nest-debug.zip ירד. הוא כולל את קובצי החלקים עצמם.");
+  };
+  const debugPanel = result ? (
+    <details className="rounded-md border border-slate-200 bg-white p-2 text-xs text-slate-600" data-testid="nest-debug">
+      <summary className="cursor-pointer font-medium text-slate-700">התוצאה נראית שגויה? קובץ דיבאג</summary>
+      <p className="mt-1">
+        קובץ שמתעד בדיוק מה נכנס לקינון ומה יצא, כדי שאפשר יהיה לשחזר את הריצה. שום דבר לא נשלח אוטומטית.
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <SecondaryButton onClick={() => void copyDebug()} testId="nest-debug-copy">העתק נתונים (בלי גאומטריה)</SecondaryButton>
+        <SecondaryButton onClick={() => void downloadDebug()} testId="nest-debug-download">הורד קובץ מלא (כולל החלקים)</SecondaryButton>
+      </div>
+      {debugNote && <p className="mt-1 text-emerald-700" role="status">{debugNote}</p>}
+    </details>
+  ) : null;
 
   const effectiveJob = jobName.trim() || defaultJobName(materialId);
   const reportFor = (index: number): string => {
@@ -1101,6 +1158,7 @@ export function NestModule() {
           המשך לייצוא
         </PrimaryButton>
         <SecondaryButton onClick={() => setStep("settings")}>שנה הגדרות וקנן מחדש</SecondaryButton>
+        {debugPanel}
       </div>
     );
   } else if (step === "export" && result) {
