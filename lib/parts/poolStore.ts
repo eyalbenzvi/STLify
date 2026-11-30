@@ -76,3 +76,7 @@ export const MJF_PREFS_KEY = "mjf-prefs-v1";
 export const PREP_HANDOFF_KEY = "prep-handoff-v1";
 /** A part edited in part preparation, on its way back to the nesting list. */
 export const PREP_RETURN_KEY = "prep-return-v1";
+/** The last nesting result, so a reload or a locked phone does not lose it. */
+export const NEST_RESULT_KEY = "nest-result-v1";
+/** The part being prepared and the work done on it so far. */
+export const PREP_SESSION_KEY = "prep-session-v1";

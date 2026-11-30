@@ -19,6 +19,13 @@
  * the file was millimetres, amber — with a one-click confirmation — when the
  * unit was guessed. A guessed unit is the riskiest silent assumption in the
  * whole flow: wrong, it prints a part 25 times off.
+ *
+ * On a narrow screen the SAME markup re-flows into a list of cards (every
+ * `max-lg:` class below): a row becomes a card with the picture, the full
+ * name, the size and the quantity stepper; orientation, priority and
+ * "mandatory" fold behind the card's options line, which states their
+ * current values, so nothing is hidden silently. Tapping the picture asks
+ * the parent for the large preview that hovering gives on a desktop.
  */
 
 import { Fragment, useMemo, useState } from "react";
@@ -46,6 +53,8 @@ export interface NestPartsTableProps {
   /** The row under the pointer or holding focus, for the larger preview. */
   onPreview?: (id: string) => void;
   previewId?: string | null;
+  /** The picture of a part was pressed: show it large (narrow screens). */
+  onInspect?: (id: string) => void;
 }
 
 type SortMode = "loaded" | "order" | "size" | "problems";
@@ -74,9 +83,9 @@ function PartName({ name }: { name: string }) {
   const head = long.slice(0, long.length - tailLength);
   const tail = long.slice(long.length - tailLength);
   return (
-    <p className="flex min-w-0 justify-end font-medium text-slate-800" dir="ltr" title={name} data-testid="nest-row-name">
-      <span className="min-w-0 truncate">{head}</span>
-      <span className="flex-none whitespace-pre">{tail}</span>
+    <p className="flex min-w-0 justify-end font-medium text-slate-800 max-lg:line-clamp-2 max-lg:break-all max-lg:text-right" dir="ltr" title={name} data-testid="nest-row-name">
+      <span className="min-w-0 truncate max-lg:whitespace-normal">{head}</span>
+      <span className="flex-none whitespace-pre max-lg:whitespace-normal">{tail}</span>
     </p>
   );
 }
@@ -84,7 +93,7 @@ function PartName({ name }: { name: string }) {
 const problemCount = (p: PoolPart): number => (typeof p.check === "object" ? p.check.errors * 100 + p.check.warns : 0);
 
 function CheckPill({ part, onOpen, onRetry }: { part: PoolPart; onOpen: () => void; onRetry: () => void }) {
-  const base = "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium";
+  const base = "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium max-lg:min-h-11 max-lg:px-3.5 max-lg:text-sm";
   if (part.check === "pending") return <span className={`${base} bg-slate-100 text-slate-500`}>בבדיקה…</span>;
   if (part.check === "failed") {
     return (
@@ -121,9 +130,12 @@ function CheckPill({ part, onOpen, onRetry }: { part: PoolPart; onOpen: () => vo
 }
 
 const selectClass =
-  "w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50 disabled:text-slate-400";
+  "w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50 disabled:text-slate-400 max-lg:min-h-11";
 const fieldClass =
-  "rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200";
+  "rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200 max-lg:min-h-11";
+/** A caption above a control, for the card form where there is no table head. */
+const cardLabel = "mb-1 block text-xs text-slate-500 lg:hidden";
+const PRIORITY_LABEL_HE: Record<number, string> = { 5: "דחוף", 4: "גבוהה", 3: "רגילה", 2: "נמוכה", 1: "מילוי" };
 
 export function NestPartsTable(props: NestPartsTableProps) {
   const { pool, locked } = props;
@@ -133,6 +145,8 @@ export function NestPartsTable(props: NestPartsTableProps) {
   const [sort, setSort] = useState<SortMode>("loaded");
   const [bulk, setBulk] = useState(1);
   const [confirmBulk, setConfirmBulk] = useState(false);
+  /** Narrow screens: "one quantity for every row" is folded until asked for. */
+  const [bulkOpen, setBulkOpen] = useState(false);
 
   if (pool.length === 0) {
     return (
@@ -172,7 +186,7 @@ export function NestPartsTable(props: NestPartsTableProps) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-4 py-2.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-4 py-2.5 max-lg:px-3">
         <h2 className="text-sm font-bold text-slate-700">חלקים להדפסה</h2>
         {pool.length > 6 && (
           <input
@@ -181,13 +195,13 @@ export function NestPartsTable(props: NestPartsTableProps) {
             onChange={(e) => setFilter(e.target.value)}
             placeholder="חיפוש לפי שם או הזמנה"
             aria-label="חיפוש חלק לפי שם או מספר הזמנה"
-            className={`w-48 ${fieldClass}`}
+            className={`w-48 max-lg:w-full ${fieldClass}`}
           />
         )}
         {pool.length > 3 && (
           <label className="flex items-center gap-1.5 text-sm text-slate-600">
             <span>מיון</span>
-            <select value={sort} onChange={(e) => setSort(e.target.value as SortMode)} className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm" data-testid="nest-sort">
+            <select value={sort} onChange={(e) => setSort(e.target.value as SortMode)} className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm max-lg:min-h-11" data-testid="nest-sort">
               <option value="loaded">סדר טעינה</option>
               <option value="order">הזמנה</option>
               <option value="size">גודל</option>
@@ -201,7 +215,7 @@ export function NestPartsTable(props: NestPartsTableProps) {
             aria-pressed={problemsOnly}
             data-testid="nest-problems-only"
             onClick={() => setProblemsOnly((v) => !v)}
-            className={`rounded-full border px-3 py-1 text-xs ${problemsOnly ? "border-amber-400 bg-amber-100 text-amber-900" : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"}`}
+            className={`rounded-full border px-3 py-1 text-xs max-lg:min-h-11 max-lg:px-4 max-lg:text-sm ${problemsOnly ? "border-amber-400 bg-amber-100 text-amber-900" : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"}`}
           >
             רק חלקים עם בעיות ({withProblems})
           </button>
@@ -211,12 +225,21 @@ export function NestPartsTable(props: NestPartsTableProps) {
             type="button"
             data-testid="nest-confirm-units"
             onClick={() => props.onConfirmUnits(guessed.map((p) => p.id))}
-            className="rounded-full border border-amber-400 bg-amber-50 px-3 py-1 text-xs text-amber-900 hover:bg-amber-100"
+            className="rounded-full border border-amber-400 bg-amber-50 px-3 py-1 text-xs text-amber-900 hover:bg-amber-100 max-lg:min-h-11 max-lg:px-4 max-lg:text-sm"
           >
             אשר את כל היחידות שזוהו ({guessed.length})
           </button>
         )}
-        <div className="ms-auto flex items-center gap-2 text-sm text-slate-600">
+        <button
+          type="button"
+          aria-expanded={bulkOpen}
+          data-testid="nest-bulk-toggle"
+          onClick={() => setBulkOpen((v) => !v)}
+          className={`ms-auto min-h-11 rounded-md border border-slate-300 px-3 text-sm text-slate-700 lg:hidden ${bulkOpen ? "bg-slate-100" : "bg-white"}`}
+        >
+          כמות לכולם {bulkOpen ? "▴" : "▾"}
+        </button>
+        <div className={`ms-auto flex items-center gap-2 text-sm text-slate-600 max-lg:ms-0 max-lg:w-full max-lg:flex-wrap ${bulkOpen ? "" : "max-lg:hidden"}`}>
           <span>כמות</span>
           <QuantityStepper value={bulk} onChange={setBulk} min={0} max={100000} ariaLabel="כמות לשורות המוצגות" testId="nest-bulk-qty" />
           {confirmBulk ? (
@@ -228,11 +251,11 @@ export function NestPartsTable(props: NestPartsTableProps) {
                   props.onSetQuantities(rows.map((r) => r.part.id), bulk);
                   setConfirmBulk(false);
                 }}
-                className="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-amber-700"
+                className="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-amber-700 max-lg:min-h-11 max-lg:flex-1"
               >
                 כן, שנה כמות ב-{rows.length} שורות
               </button>
-              <button type="button" onClick={() => setConfirmBulk(false)} className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50">
+              <button type="button" onClick={() => setConfirmBulk(false)} className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50 max-lg:min-h-11">
                 ביטול
               </button>
             </>
@@ -242,7 +265,7 @@ export function NestPartsTable(props: NestPartsTableProps) {
               data-testid="nest-bulk-apply"
               disabled={locked || rows.length === 0}
               onClick={() => setConfirmBulk(true)}
-              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50 disabled:text-slate-300"
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50 disabled:text-slate-300 max-lg:min-h-11 max-lg:flex-1"
             >
               {filtered ? `החל על ${rows.length} השורות המוצגות` : "החל על כל השורות"}
             </button>
@@ -250,9 +273,9 @@ export function NestPartsTable(props: NestPartsTableProps) {
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto px-4 pb-6 pt-3">
-        <table className="w-full min-w-[820px] table-fixed border-separate border-spacing-0 text-sm" data-testid="nest-table">
-          <colgroup>
+      <div className="min-h-0 flex-1 overflow-auto px-4 pb-6 pt-3 max-lg:overflow-visible max-lg:px-3 max-lg:pt-0">
+        <table className="w-full table-fixed border-separate border-spacing-0 text-sm max-lg:block lg:min-w-[820px]" data-testid="nest-table">
+          <colgroup className="max-lg:hidden">
             <col />
             <col className="w-[134px]" />
             <col className="w-[150px]" />
@@ -261,7 +284,7 @@ export function NestPartsTable(props: NestPartsTableProps) {
             <col className="w-[112px]" />
             <col className="w-[76px]" />
           </colgroup>
-          <thead>
+          <thead className="max-lg:hidden">
             <tr className="text-xs text-slate-500">
               {["חלק", "כמות", "כיוון הדפסה", "עדיפות", "חובה", "בדיקה", ""].map((h, i) => (
                 <th
@@ -275,33 +298,45 @@ export function NestPartsTable(props: NestPartsTableProps) {
               ))}
             </tr>
           </thead>
-          <tbody>
+          <tbody className="max-lg:block">
             {rows.map(({ part: p, index: i }) => {
               const d = derive(p);
               const open = expanded.has(p.id);
               const excluded = p.quantity === 0;
               const active = props.previewId === p.id;
               const tiny = Math.max(d.sizeMm.x, d.sizeMm.y, d.sizeMm.z) < props.tinyBelowMm;
-              const cell = `border-b border-slate-200 px-3 py-2 align-middle ${active ? "bg-blue-50/60" : "bg-white"}`;
+              const cell = `border-b border-slate-200 px-3 py-2 align-middle max-lg:block max-lg:min-w-0 max-lg:border-0 max-lg:bg-transparent max-lg:p-0 ${active ? "bg-blue-50/60" : "bg-white"}`;
+              // In a card these three sit behind the options line.
+              const folded = open ? "" : "max-lg:hidden";
+              const optionsHe = `כיוון: ${ORIENTATION_OPTIONS.find((o) => o.value === p.orientation)?.labelHe ?? ""} · עדיפות: ${PRIORITY_LABEL_HE[p.priority] ?? p.priority}${p.mandatory ? " · חובה" : ""}`;
               const hint = ORIENTATION_OPTIONS.find((o) => o.value === p.orientation)?.hintHe;
               const findings = typeof p.check === "object" ? (p.check.findings ?? []) : [];
               return (
                 <Fragment key={p.id}>
                   <tr
                     data-testid="nest-row"
-                    className={excluded ? "opacity-60" : ""}
+                    className={`max-lg:mt-3 max-lg:grid max-lg:grid-cols-2 max-lg:items-center max-lg:gap-x-3 max-lg:gap-y-2.5 max-lg:border max-lg:border-slate-200 max-lg:bg-white max-lg:p-3 max-lg:shadow-sm ${open ? "max-lg:rounded-t-xl" : "max-lg:rounded-xl"} ${excluded ? "opacity-60" : ""}`}
                     onMouseEnter={() => props.onPreview?.(p.id)}
                     onFocus={() => props.onPreview?.(p.id)}
                   >
-                    <td className={cell}>
-                      <div className="flex items-center gap-3">
-                        <span className="flex-none overflow-hidden rounded-md border border-slate-200 bg-slate-50">
+                    <td className={`${cell} max-lg:col-span-2`}>
+                      <div className="flex items-center gap-3 max-lg:items-start">
+                        <button
+                          type="button"
+                          aria-label={`תצוגה מוגדלת של ${p.name}`}
+                          data-testid="nest-row-thumb"
+                          onClick={() => {
+                            props.onPreview?.(p.id);
+                            props.onInspect?.(p.id);
+                          }}
+                          className="flex-none overflow-hidden rounded-md border border-slate-200 bg-slate-50"
+                        >
                           <PartThumb part={p} colorIndex={i} size={56} />
-                        </span>
+                        </button>
                         <div className="min-w-0 flex-1">
                           <PartName name={p.name} />
                           <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
-                            <span dir="ltr" data-testid="nest-row-dims">{dims(d.sizeMm)} mm</span>
+                            <span dir="ltr" className="max-lg:w-full max-lg:text-right max-lg:text-sm" data-testid="nest-row-dims">{dims(d.sizeMm)} mm</span>
                             <select
                               aria-label={`יחידות הקובץ של ${p.name}`}
                               title="היחידות שבהן שורטט הקובץ"
@@ -309,8 +344,8 @@ export function NestPartsTable(props: NestPartsTableProps) {
                               disabled={locked}
                               data-testid="nest-row-unit"
                               onChange={(e) => props.onUnitChange(p, e.target.value as LengthUnit)}
-                              className={`rounded border px-1 py-0.5 text-xs ${
-                                p.unitGuessed ? "border-amber-300 bg-amber-50 text-amber-900" : "border-transparent bg-transparent text-slate-500 hover:border-slate-300"
+                              className={`rounded border px-1 py-0.5 text-xs max-lg:min-h-11 max-lg:max-w-full max-lg:px-2 ${
+                                p.unitGuessed ? "border-amber-300 bg-amber-50 text-amber-900" : "border-transparent bg-transparent text-slate-500 hover:border-slate-300 max-lg:border-slate-300 max-lg:bg-white"
                               }`}
                             >
                               {(Object.keys(UNIT_LABEL_HE) as LengthUnit[]).map((u) => (
@@ -325,7 +360,7 @@ export function NestPartsTable(props: NestPartsTableProps) {
                                 data-testid="nest-row-unit-confirm"
                                 title="המידות שמוצגות נכונות"
                                 onClick={() => props.onConfirmUnits([p.id])}
-                                className="rounded border border-amber-300 bg-white px-1.5 py-0.5 text-xs text-amber-900 hover:bg-amber-50"
+                                className="rounded border border-amber-300 bg-white px-1.5 py-0.5 text-xs text-amber-900 hover:bg-amber-50 max-lg:min-h-11 max-lg:px-3 max-lg:text-sm"
                               >
                                 ✓ נכון
                               </button>
@@ -337,7 +372,7 @@ export function NestPartsTable(props: NestPartsTableProps) {
                         </div>
                       </div>
                     </td>
-                    <td className={cell}>
+                    <td className={`${cell} max-lg:col-start-2 max-lg:row-start-2 max-lg:justify-self-end`}>
                       <QuantityStepper
                         value={p.quantity}
                         min={0}
@@ -349,7 +384,8 @@ export function NestPartsTable(props: NestPartsTableProps) {
                         }}
                       />
                     </td>
-                    <td className={cell}>
+                    <td className={`${cell} max-lg:col-start-1 max-lg:row-start-4 max-lg:self-end ${folded}`}>
+                      <span className={cardLabel} aria-hidden>כיוון הדפסה</span>
                       <select
                         aria-label={`כיוון הדפסה של ${p.name}`}
                         className={selectClass}
@@ -366,7 +402,8 @@ export function NestPartsTable(props: NestPartsTableProps) {
                         ))}
                       </select>
                     </td>
-                    <td className={cell}>
+                    <td className={`${cell} max-lg:col-start-2 max-lg:row-start-4 max-lg:self-end ${folded}`}>
+                      <span className={cardLabel} aria-hidden>עדיפות</span>
                       <select
                         aria-label={`עדיפות של ${p.name}`}
                         className={selectClass}
@@ -381,22 +418,25 @@ export function NestPartsTable(props: NestPartsTableProps) {
                         <option value={1} title="ייכנס רק אם נשאר מקום; לא יפתח עוגה נוספת">מילוי</option>
                       </select>
                     </td>
-                    <td className={`${cell} text-center`}>
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4 accent-blue-600"
-                        aria-label={`חובה בעוגה הראשונה: ${p.name}`}
-                        title="חייב להיכנס לעוגה הראשונה שיש בה מקום"
-                        checked={p.mandatory}
-                        disabled={locked}
-                        data-testid="nest-row-mandatory"
-                        onChange={(e) => props.onUpdate(p.id, { mandatory: e.target.checked })}
-                      />
+                    <td className={`${cell} text-center max-lg:col-span-2 max-lg:row-start-5 max-lg:text-start ${folded}`}>
+                      <label className="max-lg:flex max-lg:min-h-11 max-lg:items-center max-lg:gap-3 lg:contents">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 accent-blue-600 max-lg:h-5 max-lg:w-5 max-lg:flex-none"
+                          aria-label={`חובה בעוגה הראשונה: ${p.name}`}
+                          title="חייב להיכנס לעוגה הראשונה שיש בה מקום"
+                          checked={p.mandatory}
+                          disabled={locked}
+                          data-testid="nest-row-mandatory"
+                          onChange={(e) => props.onUpdate(p.id, { mandatory: e.target.checked })}
+                        />
+                        <span className="text-sm text-slate-700 lg:hidden" aria-hidden>חובה: חייב להיכנס לעוגה הראשונה</span>
+                      </label>
                     </td>
-                    <td className={cell} data-testid="nest-row-check">
+                    <td className={`${cell} max-lg:col-start-1 max-lg:row-start-2`} data-testid="nest-row-check">
                       <CheckPill part={p} onOpen={() => props.onOpenInPrep(p)} onRetry={() => props.onRetryCheck(p)} />
                     </td>
-                    <td className={`${cell} whitespace-nowrap text-end`}>
+                    <td className={`${cell} whitespace-nowrap text-end max-lg:col-span-2 max-lg:row-start-3 max-lg:flex max-lg:items-center max-lg:gap-2`}>
                       <button
                         type="button"
                         aria-expanded={open}
@@ -404,8 +444,9 @@ export function NestPartsTable(props: NestPartsTableProps) {
                         title="אפשרויות נוספות"
                         data-testid="nest-row-more"
                         onClick={() => toggle(p.id)}
-                        className={`rounded px-2 py-1 text-slate-500 hover:bg-slate-100 ${open ? "bg-slate-100" : ""}`}
+                        className={`rounded px-2 py-1 text-slate-500 hover:bg-slate-100 max-lg:flex max-lg:min-h-11 max-lg:min-w-0 max-lg:flex-1 max-lg:items-center max-lg:justify-between max-lg:gap-2 max-lg:rounded-md max-lg:border max-lg:border-slate-200 max-lg:px-3 max-lg:text-sm max-lg:text-slate-700 ${open ? "bg-slate-100" : ""}`}
                       >
+                        <span className="min-w-0 truncate lg:hidden">{optionsHe}</span>
                         {open ? "▴" : "▾"}
                       </button>
                       <button
@@ -414,37 +455,37 @@ export function NestPartsTable(props: NestPartsTableProps) {
                         title="הסר מהרשימה"
                         disabled={locked}
                         onClick={() => props.onRemove(p.id)}
-                        className="rounded px-2 py-1 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:text-slate-200"
+                        className="rounded px-2 py-1 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:text-slate-200 max-lg:min-h-11 max-lg:min-w-11 max-lg:flex-none max-lg:rounded-md max-lg:border max-lg:border-slate-200 max-lg:text-slate-500"
                       >
                         ✕
                       </button>
                     </td>
                   </tr>
                   {open && (
-                    <tr>
-                      <td colSpan={7} className="border-b border-slate-200 bg-slate-50 px-3 py-3">
-                        <div className="flex flex-col gap-3 ps-[68px] text-sm">
+                    <tr className="max-lg:block max-lg:overflow-hidden max-lg:rounded-b-xl max-lg:border max-lg:border-t-0 max-lg:border-slate-200 max-lg:shadow-sm">
+                      <td colSpan={7} className="border-b border-slate-200 bg-slate-50 px-3 py-3 max-lg:block max-lg:border-0">
+                        <div className="flex flex-col gap-3 text-sm lg:ps-[68px]">
                           <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
-                            <label className="flex flex-col gap-1">
+                            <label className="flex flex-col gap-1 max-lg:w-full">
                               <span className="text-xs text-slate-500">מספר הזמנה או לקוח (מופיע בדוח)</span>
                               <input
-                                className={`w-56 ${fieldClass}`}
+                                className={`w-56 max-lg:w-full ${fieldClass}`}
                                 value={p.orderRef}
                                 data-testid="nest-row-order"
                                 onChange={(e) => props.onUpdate(p.id, { orderRef: e.target.value })}
                               />
                             </label>
-                            <label className="flex items-center gap-2 pb-1.5">
+                            <label className="flex items-center gap-2 pb-1.5 max-lg:min-h-11 max-lg:gap-3 max-lg:pb-0">
                               <input
                                 type="checkbox"
-                                className="h-4 w-4 accent-blue-600"
+                                className="h-4 w-4 accent-blue-600 max-lg:h-5 max-lg:w-5 max-lg:flex-none"
                                 checked={p.sameOrientation}
                                 disabled={locked}
                                 onChange={(e) => props.onUpdate(p.id, { sameOrientation: e.target.checked })}
                               />
                               אותו כיוון הדפסה לכל העותקים (לעקביות מידות)
                             </label>
-                            <button type="button" className="pb-1.5 text-blue-700 underline" onClick={() => props.onOpenInPrep(p)}>
+                            <button type="button" data-testid="nest-row-open-prep" className="pb-1.5 text-blue-700 underline max-lg:min-h-11 max-lg:pb-0" onClick={() => props.onOpenInPrep(p)}>
                               פתח בהכנת חלק
                             </button>
                           </div>

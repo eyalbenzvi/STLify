@@ -11,6 +11,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useWakeLock } from "@/lib/ui/useWakeLock";
 import type { MeshData } from "@/lib/geometry/meshData";
 import { downloadBlob } from "@/lib/export/download";
 import { meshDataToBinaryStl } from "@/lib/export/stlData";
@@ -38,6 +39,7 @@ import {
   NEST_POOL_KEY,
   PREP_HANDOFF_KEY,
   PREP_RETURN_KEY,
+  PREP_SESSION_KEY,
   storeDelete,
   storeGet,
   storeSet,
@@ -76,7 +78,21 @@ type HoleSpec =
 let holeId = 1;
 
 type Overlay = "none" | "thin" | "thick" | "gap" | "stress" | "regions";
-type Message = { tone: "error" | "warn" | "info" | "ok"; text: string; action?: "drain" };
+type Message = { tone: "error" | "warn" | "info" | "ok"; text: string; action?: "drain" | "nest" };
+
+interface PrepSession {
+  name: string;
+  source: { rawMesh: MeshData; unit: LengthUnit };
+  mesh: MeshData;
+  history: HistoryEntry[];
+  origin: { partId: string; name: string } | null;
+  holeSpecs: HoleSpec[];
+  drainBase: MeshData | null;
+  drainDirty: boolean;
+  upChoice: number;
+  step: StepId;
+  materialId: string;
+}
 
 interface HistoryEntry {
   labelHe: string;
@@ -99,8 +115,13 @@ const SEVERITY_STYLE: Record<Finding["severity"], { dot: string; labelHe: string
 };
 
 /** Button label for a finding's fix, or null when there is no tool for it yet. */
-function fixLabelHe(fix: Finding["fix"]): string | null {
+function fixLabelHe(fix: Finding["fix"], targetMm?: number): string | null {
   if (fix === "repair") return "תקן אוטומטית";
+  if (fix === "thicken") return targetMm ? `עבה את הדפנות הדקות ל-${targetMm} מ״מ` : "עבה את הדפנות הדקות";
+  if (fix === "widenGap") return targetMm ? `הרחב את המרווחים ל-${targetMm} מ״מ` : "הרחב את המרווחים";
+  if (fix === "rotateToFit") return "סובב לכיוון שנכנס לתא";
+  if (fix === "split") return "חתוך לחלקים שנכנסים לתא";
+  if (fix === "separate") return "הפרד לחלקים נפרדים";
   if (fix === "hollow" || fix === "lattice") return "עבור לריקון";
   if (fix === "drain") return "עבור לניקוז";
   return null;
@@ -217,6 +238,8 @@ export function PrepModule() {
   const [drainBase, setDrainBase] = useState<MeshData | null>(null);
   /** The list differs from what is cut into the part. */
   const [drainDirty, setDrainDirty] = useState(false);
+  /** Why the planner did not put a hole where it was asked to. */
+  const [drainNotes, setDrainNotes] = useState<string[]>([]);
   const [picking, setPicking] = useState(false);
   /** Set when the part came from the nesting list, to save it back there. */
   const [origin, setOrigin] = useState<{ partId: string; name: string } | null>(null);
@@ -266,8 +289,9 @@ export function PrepModule() {
     return () => clearTimeout(timer);
   }, [materialId, rates, restored]);
 
-  // Leaving with unsaved changes loses them: there is no document to reopen.
-  const dirty = history.length > 1;
+  // The work itself is saved on the device; what leaving still loses is a
+  // calculation in progress.
+  const dirty = job !== null;
   useEffect(() => {
     if (!dirty) return;
     const guard = (e: BeforeUnloadEvent): void => e.preventDefault();
@@ -313,6 +337,7 @@ export function PrepModule() {
     setDrainBase(null);
     setDrainDirty(false);
     setPicking(false);
+    setDrainNotes([]);
   }, []);
 
   const clearStrength = useCallback(() => {
@@ -363,12 +388,80 @@ export function PrepModule() {
     [accept]
   );
 
+  // The part being worked on is kept on the device, so a reload, a closed
+  // tab or a phone that froze the page comes back to the same place.
+  const [sessionReady, setSessionReady] = useState(false);
+  const restoreSession = useCallback(async (): Promise<void> => {
+    const saved = await storeGet<PrepSession>(PREP_SESSION_KEY);
+    if (saved?.mesh && saved.source) {
+      setName(saved.name);
+      setSource(saved.source);
+      setMesh(saved.mesh);
+      setHistory(saved.history ?? []);
+      setOrigin(saved.origin ?? null);
+      setHoleSpecs(saved.holeSpecs ?? []);
+      setDrainBase(saved.drainBase ?? null);
+      setDrainDirty(saved.drainDirty ?? false);
+      setUpChoice(saved.upChoice ?? -1);
+      if (saved.materialId) setMaterialId(saved.materialId);
+      setFrameKey(String(Date.now()));
+      // Results of the strength step are not kept; it reopens on the check.
+      setStepRaw(saved.step === "strength" || saved.step === "load" ? "check" : saved.step);
+      setSessionReady(true);
+      await runCheck(saved.mesh, saved.materialId ?? materialId);
+      setMessage({ tone: "info", text: `שוחזרה העבודה על ״${saved.name}״ מהפעם הקודמת. היא נשמרת במכשיר הזה בלבד.` });
+      return;
+    }
+    setSessionReady(true);
+    // Deliberately not reactive: this runs once, on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const busy = job !== null;
+  const pendingSession = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!sessionReady || busy) return;
+    if (!mesh || !source) {
+      pendingSession.current = null;
+      // A new file waiting for its units is not a reason to forget the old one.
+      return;
+    }
+    const save = (): void => {
+      pendingSession.current = null;
+      void storeSet(PREP_SESSION_KEY, {
+        name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId,
+      } satisfies PrepSession);
+    };
+    pendingSession.current = save;
+    const timer = setTimeout(save, 700);
+    return () => clearTimeout(timer);
+  }, [sessionReady, busy, name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId]);
+  useEffect(() => {
+    const flush = (): void => {
+      if (document.visibilityState === "hidden") pendingSession.current?.();
+    };
+    document.addEventListener("visibilitychange", flush);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", flush);
+      window.removeEventListener("pagehide", flush);
+    };
+  }, []);
+  // A phone that locks its screen freezes the calculation.
+  useWakeLock(busy);
+
   // A part handed over from the nesting table or from the editor.
   useEffect(() => {
-    if (typeof window === "undefined" || !window.location.search.includes("handoff")) return;
+    if (typeof window === "undefined") return;
+    type Handoff = { name: string; rawMesh: MeshData; unit: LengthUnit; partId?: string; materialId?: string };
+    const arriving = window.location.search.includes("handoff");
     let alive = true;
-    void storeGet<{ name: string; rawMesh: MeshData; unit: LengthUnit; partId?: string; materialId?: string }>(PREP_HANDOFF_KEY).then((h) => {
-      if (!alive || !h) return;
+    void (arriving ? storeGet<Handoff>(PREP_HANDOFF_KEY) : Promise.resolve<Handoff | undefined>(undefined)).then((h) => {
+      if (!alive) return;
+      // The hand-off is read once; a reload of the same address finds it
+      // gone and continues from the saved session instead.
+      if (!h) return void restoreSession();
+      setSessionReady(true);
       void storeDelete(PREP_HANDOFF_KEY);
       if (h.partId) setOrigin({ partId: h.partId, name: h.name });
       // The part is checked in the material of the list it came from.
@@ -486,6 +579,7 @@ export function PrepModule() {
     ];
     setHoleSpecs(next);
     setDrainDirty(true);
+    setDrainNotes(r.notesHe);
     return next;
   };
 
@@ -585,6 +679,88 @@ export function PrepModule() {
   };
 
   /** Add a part loaded here directly to the nesting list. */
+  /** Thicken thin walls, or open narrow gaps, just as far as the rule asks. */
+  const reshapeTo = async (kind: "thicken" | "widenGap", targetMm: number): Promise<void> => {
+    if (!mesh) return;
+    const r = await run(kind === "thicken" ? "מעבה דפנות דקות" : "מרחיב מרווחים צרים", (o) => runMjfJob("reshape", { mesh, kind, targetMm }, o));
+    if (!r) return;
+    if (r.rejectedHe) {
+      // Nothing was changed. Say why, and what to do by hand instead.
+      setOverlay(kind === "thicken" ? "thin" : "gap");
+      setMessage({
+        tone: "warn",
+        text:
+          `החלק לא שונה: ${r.rejectedHe} ` +
+          (kind === "thicken"
+            ? `האזורים הדקים מסומנים על החלק; יש לעבות אותם ל-${targetMm} מ״מ בתוכנת התכן.`
+            : `המרווחים הצרים מסומנים על החלק; יש להרחיב אותם ל-${targetMm} מ״מ בתוכנת התכן.`),
+      });
+      return;
+    }
+    if (r.changedAreaMm2 === 0) {
+      setMessage({ tone: "info", text: "לא נמצא מה לשנות: מה שנמדד מתחת לסף הוא משטחים צמודים של רשת פגומה, לא דופן או מרווח אמיתיים. תיקון הרשת יסיר אותם." });
+      return;
+    }
+    const what = kind === "thicken" ? "הדפנות הדקות עובו" : "המרווחים הצרים הורחבו";
+    const reached = r.remainingAreaMm2 === 0;
+    await commit(kind === "thicken" ? `עיבוי דפנות ל-${targetMm} מ״מ` : `הרחבת מרווחים ל-${targetMm} מ״מ`, r.mesh, () => ({
+      tone: reached ? "ok" : "warn",
+      text:
+        `${what}: מ-${r.beforeMm.toFixed(2)} ל-${r.afterMm.toFixed(2)} מ״מ במקום הקיצוני, הזזה של עד ${r.maxOffsetMm.toFixed(2)} מ״מ לכל משטח, על ${r.changedAreaMm2.toFixed(0)} ממ״ר. שאר החלק לא השתנה.` +
+        (reached ? "" : " נשארו אזורים מתחת לסף שהתיקון האוטומטי לא הצליח להביא אליו; בדקו אותם בסימון על החלק."),
+    }));
+  };
+
+  /** Turn the part to the diagonal orientation in which it fits the chamber. */
+  const rotateBy = async (rotation: number[]): Promise<void> => {
+    if (!mesh) return;
+    const p = mesh.positions;
+    const out = new Float32Array(p.length);
+    for (let i = 0; i < p.length; i += 3) {
+      for (let r = 0; r < 3; r++) out[i + r] = rotation[r * 3] * p[i] + rotation[r * 3 + 1] * p[i + 1] + rotation[r * 3 + 2] * p[i + 2];
+    }
+    const rotated = toMillimetres({ positions: out, indices: mesh.indices }, "mm");
+    resetDrain();
+    await commit("סיבוב לאלכסון שנכנס לתא", rotated, () => ({ tone: "ok", text: "החלק סובב לכיוון שבו הוא נכנס לתא. בטבלת הקינון בחרו ״נעול״ בכיוון ההדפסה שלו, אחרת הקינון יסובב אותו חזרה." }), { reframe: true });
+  };
+
+  /** Cut to fit the chamber, or separate bodies; the pieces go to the nesting list. */
+  const toPieces = async (kind: "chamber" | "bodies"): Promise<void> => {
+    if (!mesh || !report) return;
+    const r = await run(kind === "chamber" ? "חותך את החלק" : "מפריד את הגופים", (o) =>
+      runMjfJob("pieces", { mesh, kind, chamberMm: report.usableChamberMm }, o)
+    );
+    if (!r) return;
+    if (r.pieces.length < 2) {
+      setMessage({ tone: "warn", text: r.pieces.length === 0 ? r.messageHe : "החלק לא התחלק: נמצא בו גוף אחד בלבד." });
+      return;
+    }
+    const base = (name || "part.stl").replace(/\.stl$/i, "");
+    const saved = await storeGet<{ pool: PoolPart[] }>(NEST_POOL_KEY);
+    // The pieces take the place of the row the part came from, if any.
+    const kept = (saved?.pool ?? []).filter((p) => p.id !== origin?.partId);
+    const rows: PoolPart[] = r.pieces.map((piece, i) => ({
+      id: newId(),
+      name: `${base}_${i + 1}.stl`,
+      rawMesh: toMillimetres(piece, "mm"),
+      unit: "mm",
+      unitGuessed: false,
+      quantity: 1,
+      mandatory: false,
+      priority: 3,
+      orientation: "free",
+      sameOrientation: false,
+      orderRef: "",
+      check: "pending",
+    }));
+    const ok = await storeSet(NEST_POOL_KEY, { ...(saved ?? {}), pool: [...kept, ...rows] });
+    if (!ok) {
+      setMessage({ tone: "error", text: "לא ניתן לשמור את החלקים ברשימת הקינון (האחסון המקומי חסום)." });
+      return;
+    }
+    setMessage({ tone: "ok", text: `${r.messageHe} החלקים נוספו לרשימת הקינון בשמות ${base}_1 עד ${base}_${rows.length}.`, action: "nest" });
+  };
+
   const addToNest = async (): Promise<void> => {
     if (!mesh) return;
     const saved = await storeGet<{ pool: PoolPart[] }>(NEST_POOL_KEY);
@@ -696,7 +872,6 @@ export function PrepModule() {
     { id: "export", labelHe: "ייצוא", enabled: !!report, done: false },
   ];
 
-  const busy = job !== null;
   const progress = job && (
     <JobProgress fraction={job.fraction} labelHe={job.labelHe} onCancel={() => handle.current?.cancel()} />
   );
@@ -719,10 +894,22 @@ export function PrepModule() {
           </button>
         </>
       )}
+      {message.action === "nest" && (
+        <>
+          {" "}
+          <a className="font-bold underline" href="/mjf-nest" data-testid="prep-goto-nest">
+            עבור לרשימת הקינון
+          </a>
+        </>
+      )}
     </Notice>
   );
-  const applyFix = (fix: Finding["fix"]): void => {
-    if (fix === "repair") void repair();
+  const applyFix = (f: Finding): void => {
+    if (f.fix === "repair") void repair();
+    else if (f.fix === "thicken" || f.fix === "widenGap") void reshapeTo(f.fix, f.fixTargetMm ?? 1);
+    else if (f.fix === "rotateToFit" && f.fixRotation) void rotateBy(f.fixRotation);
+    else if (f.fix === "split") void toPieces("chamber");
+    else if (f.fix === "separate") void toPieces("bodies");
     else setStep("improve");
   };
   const toExport = (
@@ -818,7 +1005,7 @@ export function PrepModule() {
             {report.findings.length === 0 && <Notice tone="ok">לא נמצאו בעיות בבדיקות התכן.</Notice>}
             <ul className="flex flex-col gap-2" data-testid="prep-findings">
               {report.findings.map((f, i) => {
-                const actionLabel = fixLabelHe(f.fix);
+                const actionLabel = fixLabelHe(f.fix, f.fixTargetMm);
                 const style = SEVERITY_STYLE[f.severity];
                 return (
                   <li key={i} data-testid={`prep-finding-${f.id}`} className="rounded-md border border-slate-200 p-3">
@@ -828,9 +1015,12 @@ export function PrepModule() {
                       <span className="ms-auto text-xs font-normal text-slate-400">{style.labelHe}</span>
                     </p>
                     <p className="mt-1 text-sm leading-relaxed text-slate-600">{f.detailHe}</p>
+                    {f.fixHintHe && (
+                      <p className="mt-1 text-sm leading-relaxed text-slate-800" data-testid={`prep-hint-${f.id}`}>{f.fixHintHe}</p>
+                    )}
                     <div className="mt-2 flex flex-wrap gap-2">
                       {actionLabel && (
-                        <SecondaryButton onClick={() => applyFix(f.fix)} testId={`prep-fix-${f.id}`}>
+                        <SecondaryButton onClick={() => applyFix(f)} disabled={busy} testId={`prep-fix-${f.id}`}>
                           {actionLabel}
                         </SecondaryButton>
                       )}
@@ -1044,6 +1234,11 @@ export function PrepModule() {
               לחצו על החלק במקום שבו רוצים חור. החור נקדח בניצב למשטח, בעומק הדופן באותה נקודה.
             </p>
           )}
+          {drainNotes.map((note, i) => (
+            <p key={i} className="mt-2 rounded bg-amber-50 px-2 py-1.5 text-xs text-amber-900" data-testid="prep-drain-note">
+              {note}
+            </p>
+          ))}
           {holeSpecs.length > 0 && (
             <>
               <p className="mt-3 text-xs text-slate-500" data-testid="prep-drain-status">

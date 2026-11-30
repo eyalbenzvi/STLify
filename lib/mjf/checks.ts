@@ -27,7 +27,7 @@ import { measureWallThickness } from "./wallThickness";
 
 export type Severity = "error" | "warn" | "info";
 
-export type FixId = "repair" | "hollow" | "lattice" | "drain" | "split" | "thicken";
+export type FixId = "repair" | "hollow" | "lattice" | "drain" | "split" | "thicken" | "rotateToFit" | "separate" | "widenGap";
 
 export type CheckId =
   | "meshOpen"
@@ -52,6 +52,12 @@ export interface Finding {
   overlay: "thin" | "thick" | "gap" | null;
   /** A point to aim the camera at, mm. */
   focusMm?: { x: number; y: number; z: number };
+  /** Wall or gap size the fix should reach, mm (thicken, widenGap). */
+  fixTargetMm?: number;
+  /** Rotation (row-major 3×3) that makes the part fit (rotateToFit). */
+  fixRotation?: number[];
+  /** One line saying what the fix will do, with numbers. */
+  fixHintHe?: string;
 }
 
 export interface PartReport {
@@ -110,7 +116,7 @@ export interface CheckOptions {
  * common MJF design failure after thin walls, and invisible to a check that
  * only measures material.
  */
-function measureGapWidth(mesh: MeshData, bvh: MeshBvh): Float32Array {
+export function measureGapWidth(mesh: MeshData, bvh: MeshBvh): Float32Array {
   const p = mesh.positions;
   const idx = mesh.indices;
   const n = idx.length / 3;
@@ -271,8 +277,9 @@ export function checkPart(
       id: "chamber",
       severity: "error",
       titleHe: "החלק גדול מתא ההדפסה",
-      detailHe: `מידות החלק ${mm(mass.sizeMm.x)}×${mm(mass.sizeMm.y)}×${mm(mass.sizeMm.z)} מ״מ, והנפח השמיש בתא (אחרי שוליים) ${v.x}×${v.y}×${v.z} מ״מ. החלק אינו נכנס גם באלכסון, ויש לפצל אותו.`,
+      detailHe: `מידות החלק ${mm(mass.sizeMm.x)}×${mm(mass.sizeMm.y)}×${mm(mass.sizeMm.z)} מ״מ, והנפח השמיש בתא (אחרי שוליים) ${v.x}×${v.y}×${v.z} מ״מ. החלק אינו נכנס גם באלכסון.`,
       fix: "split",
+      fixHintHe: "הפתרון: לחתוך את החלק לחלקים שנכנסים לתא (חיתוך ישר באמצע הצלע הארוכה) ולהדביק אחרי ההדפסה.",
       overlay: null,
     });
   } else if (fit.fit === "fitsDiagonally") {
@@ -280,8 +287,12 @@ export function checkPart(
       id: "chamber",
       severity: "warn",
       titleHe: "החלק נכנס לתא רק באלכסון",
-      detailHe: "הקינון האוטומטי ממקם חלקים רק בכיוונים ישרים, ולכן לא ימקם את החלק הזה. כדי להדפיס אותו יש לסובב אותו ידנית בתוכנת ההעמסה, או לפצל אותו.",
-      fix: "split",
+      detailHe: "הקינון האוטומטי ממקם חלקים רק בכיוונים ישרים, ולכן לא ימקם את החלק הזה כפי שהוא.",
+      fix: fit.rotation ? "rotateToFit" : "split",
+      fixRotation: fit.rotation ?? undefined,
+      fixHintHe: fit.rotation
+        ? "הפתרון: לסובב את החלק לאלכסון שבו הוא נכנס. אחרי הסיבוב נעלו את כיוון ההדפסה שלו בטבלת הקינון."
+        : "הפתרון: לחתוך את החלק לחלקים שנכנסים לתא ולהדביק אחרי ההדפסה.",
       overlay: null,
     });
   }
@@ -301,6 +312,8 @@ export function checkPart(
       titleHe: "דפנות דקות מדי",
       detailHe: `כ-${mm(errorArea)} ממ״ר מהמשטח דקים מ-${rules.minWallErrorMm} מ״מ (הדק ביותר ${mm(walls.minMm)} מ״מ). דופן כזו עלולה לא להיווצר או להישבר בניקוי.`,
       fix: "thicken",
+      fixTargetMm: rules.minWallErrorMm,
+      fixHintHe: `העיבוי המינימלי הנחוץ: ${mm(rules.minWallErrorMm - walls.minMm)} מ״מ במקום הדק ביותר (מ-${mm(walls.minMm)} ל-${rules.minWallErrorMm} מ״מ). רק האזורים הדקים מעובים; שאר החלק אינו משתנה.`,
       overlay: "thin",
     });
   } else if (warnArea > minArea) {
@@ -310,6 +323,8 @@ export function checkPart(
       titleHe: "דפנות דקות",
       detailHe: `כ-${mm(warnArea)} ממ״ר מהמשטח דקים מ-${rules.minWallWarnMm} מ״מ. הדופן תודפס, אבל תהיה שבירה; לחלק נושא עומס מומלצים 2 מ״מ.`,
       fix: "thicken",
+      fixTargetMm: rules.minWallWarnMm,
+      fixHintHe: `העיבוי המינימלי הנחוץ: ${mm(rules.minWallWarnMm - walls.minMm)} מ״מ במקום הדק ביותר (מ-${mm(walls.minMm)} ל-${rules.minWallWarnMm} מ״מ). רק האזורים הדקים מעובים; שאר החלק אינו משתנה.`,
       overlay: "thin",
     });
   }
@@ -415,7 +430,8 @@ export function checkPart(
         severity: "warn",
         titleHe: "גופים קרובים מדי זה לזה",
         detailHe: `הקובץ מכיל ${bodies.length} גופים, והמרווח הקטן ביניהם ${mm(closest)} מ״מ. מתחת ל-${rules.minBodyClearanceMm} מ״מ הגופים עלולים להתאחות בהדפסה.`,
-        fix: null,
+        fix: "separate",
+        fixHintHe: "הפתרון: להפריד את הגופים לחלקים נפרדים. הקינון ימקם כל אחד מהם במרווח התקין.",
         overlay: null,
       });
     } else {
@@ -424,7 +440,8 @@ export function checkPart(
         severity: "info",
         titleHe: `הקובץ מכיל ${bodies.length} גופים נפרדים`,
         detailHe: "הם יודפסו יחד כיחידה אחת. אם אלה חלקים שונים, עדיף לטעון כל אחד בנפרד כדי שהקינון יוכל לסדר אותם.",
-        fix: null,
+        fix: "separate",
+        fixHintHe: "הפתרון: להפריד את הגופים לחלקים נפרדים ברשימת הקינון.",
         overlay: null,
       });
     }
@@ -446,7 +463,9 @@ export function checkPart(
       severity: "warn",
       titleHe: "מרווחים צרים מדי",
       detailHe: `כ-${mm(gapArea)} ממ״ר מהמשטח נמצאים מול משטח אחר של החלק במרחק קטן מ-${rules.minBodyClearanceMm} מ״מ (הצר ביותר ${mm(narrowest)} מ״מ). חריץ, ציר או חור צר כזה עלול להתאחות בהדפסה או להישאר מלא אבקה.`,
-      fix: null,
+      fix: "widenGap",
+      fixTargetMm: rules.minBodyClearanceMm,
+      fixHintHe: `ההרחבה המינימלית הנחוצה: ${mm(rules.minBodyClearanceMm - narrowest)} מ״מ במקום הצר ביותר (מ-${mm(narrowest)} ל-${rules.minBodyClearanceMm} מ״מ), על חשבון הדפנות שמשני צידי המרווח.`,
       overlay: "gap",
     });
   }
@@ -474,6 +493,7 @@ export function checkPart(
   }
   const slenderness = typicalWall > 0 ? longest / typicalWall : 0;
   const warpRisk = longest >= rules.warpMinLengthMm && slenderness >= rules.warpAspectRatio;
+  const warpTargetMm = Math.ceil((longest / rules.warpAspectRatio) * 10 + 1) / 10;
   if (longest >= rules.warpMinLengthMm && slenderness >= rules.warpAspectRatio / 2) {
     findings.push({
       id: "warp",
@@ -481,8 +501,15 @@ export function checkPart(
       titleHe: warpRisk ? "סיכון לעיוות" : "חלק גדול ודק-דופן",
       // No orientation advice here on purpose: the reviewers disagreed on
       // whether such parts print better flat or tilted, so neither is claimed.
-      detailHe: `אורך ${mm(longest)} מ״מ ודופן טיפוסית ${mm(typicalWall)} מ״מ. חלקים גדולים ודקי-דופן נוטים להתעקם בקירור. שקלו צלעות חיזוק או עיבוי הדופן, והקפידו על קירור מלא לפני הפירוק.`,
-      fix: null,
+      detailHe: `אורך ${mm(longest)} מ״מ ודופן טיפוסית ${mm(typicalWall)} מ״מ. חלקים גדולים ודקי-דופן נוטים להתעקם בקירור. הקפידו על קירור מלא לפני הפירוק.`,
+      // Thickening is offered only where it is a modest change; asking a
+      // 2 mm cover to become 8 mm thick is a redesign, not a fix.
+      fix: warpTargetMm <= Math.max(typicalWall * 2, 3) ? "thicken" : null,
+      fixTargetMm: warpTargetMm,
+      fixHintHe:
+        warpTargetMm <= Math.max(typicalWall * 2, 3)
+          ? `הפתרון: לעבות את הדפנות הדקות ל-${warpTargetMm.toFixed(1)} מ״מ, העובי שמוציא חלק באורך הזה מתחום הסיכון. החלק יהיה כבד יותר; החלופה היא צלעות חיזוק.`
+          : `הפתרון: להוסיף בתוכנת התכן צלעות חיזוק לאורך הצלע הארוכה, או לחלק את החלק לשניים קצרים מ-${rules.warpMinLengthMm} מ״מ. עיבוי הדופן לבדו אינו מעשי כאן: נדרשים ${warpTargetMm.toFixed(1)} מ״מ במקום ${mm(typicalWall)}.`,
       overlay: null,
     });
   }

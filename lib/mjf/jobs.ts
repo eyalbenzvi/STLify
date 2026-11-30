@@ -13,6 +13,8 @@ import type { MeshData } from "@/lib/geometry/meshData";
 import { repairMesh, type RepairStageReport } from "@/lib/geometry/repair/diagnose";
 import { nestWithCages } from "@/lib/nesting/cages";
 import { nestBuilds } from "@/lib/nesting/engine";
+import { separateBodies, splitToFitChamber, type PiecesResult } from "./partFixes";
+import { thickenWalls, widenGaps, type ReshapeResult } from "./reshape";
 import type { NestPart, NestResult } from "@/lib/nesting/types";
 import { previewRegions, runStrengthAnalysis, type RegionPreview, type StrengthResult, type StrengthScenario } from "@/lib/strength";
 import { voxelizeMesh } from "@/lib/voxel/voxelize";
@@ -21,7 +23,7 @@ import {
   drillDrainHoles,
   lightenPart,
   manualDrainHole,
-  planDrainHoles,
+  planDrainHolesDetailed,
   solveShellForVolume,
   type DrainHole,
   type DrainOutcome,
@@ -49,9 +51,17 @@ export interface MjfJobMap {
   };
   lighten: { input: { mesh: MeshData; settings: LightenSettings }; output: LightenOutcome };
   /** Where holes WOULD go, without changing the part. */
+  reshape: {
+    input: { mesh: MeshData; kind: "thicken" | "widenGap"; targetMm: number };
+    output: ReshapeResult;
+  };
+  pieces: {
+    input: { mesh: MeshData; kind: "chamber" | "bodies"; chamberMm?: { x: number; y: number; z: number } };
+    output: PiecesResult;
+  };
   drainPlan: {
     input: { mesh: MeshData; sides: DrainSide[]; diameterMm: number; passageMm: number };
-    output: { holes: DrainHole[] };
+    output: { holes: DrainHole[]; notesHe: string[] };
   };
   drain: {
     input: {
@@ -133,6 +143,20 @@ const handlers: { [N in MjfJobName]: Handler<N> } = {
     return { succeeded: report.succeeded, mesh: report.mesh, messageHe: report.messageHe, stages: report.stages };
   },
 
+  async reshape(input, ctx) {
+    ctx.onProgress(0.2, input.kind === "thicken" ? "מעבה דפנות דקות" : "מרחיב מרווחים צרים");
+    return input.kind === "thicken" ? thickenWalls(input.mesh, input.targetMm) : widenGaps(input.mesh, input.targetMm);
+  },
+
+  async pieces(input, ctx) {
+    ctx.onProgress(0.1, "טוען את ליבת הגאומטריה");
+    const kernel = await getGeometryKernel();
+    ctx.onProgress(0.4, input.kind === "chamber" ? "חותך את החלק" : "מפריד את הגופים");
+    return input.kind === "chamber" && input.chamberMm
+      ? splitToFitChamber(kernel, input.mesh, input.chamberMm)
+      : separateBodies(kernel, input.mesh);
+  },
+
   async lighten(input, ctx) {
     ctx.onProgress(0.1, "טוען את ליבת הגאומטריה");
     const kernel = await getGeometryKernel();
@@ -142,7 +166,8 @@ const handlers: { [N in MjfJobName]: Handler<N> } = {
 
   async drainPlan(input, ctx) {
     ctx.onProgress(0.2, "מאתר חללים סגורים");
-    return { holes: planAuto(input.mesh, input.sides, input.diameterMm, input.passageMm).holes };
+    const plan = planAuto(input.mesh, input.sides, input.diameterMm, input.passageMm);
+    return { holes: plan.holes, notesHe: plan.notesHe };
   },
 
   async drain(input, ctx) {
@@ -198,14 +223,14 @@ const handlers: { [N in MjfJobName]: Handler<N> } = {
 type Vec3 = { x: number; y: number; z: number };
 
 /** Automatic holes for a mesh: sealed cavities first, narrow-necked ones if none. */
-function planAuto(mesh: MeshData, sides: DrainSide[], diameterMm: number, passageMm: number): { holes: DrainHole[]; voxelMm: number } {
+function planAuto(mesh: MeshData, sides: DrainSide[], diameterMm: number, passageMm: number): { holes: DrainHole[]; notesHe: string[]; voxelMm: number } {
   const size = meshSize(mesh);
   const voxelMm = Math.max(0.4, Math.cbrt((size.x * size.y * size.z) / 1_500_000));
-  if (sides.length === 0) return { holes: [], voxelMm };
+  if (sides.length === 0) return { holes: [], notesHe: [], voxelMm };
   const { grid } = voxelizeMesh(mesh, voxelMm, { padVoxels: 2 });
-  let holes = planDrainHoles(grid, sides, diameterMm, 0);
-  if (holes.length === 0 && passageMm > 0) holes = planDrainHoles(grid, sides, diameterMm, passageMm);
-  return { holes, voxelMm };
+  let plan = planDrainHolesDetailed(grid, sides, diameterMm, 0);
+  if (plan.holes.length === 0 && plan.notesHe.length === 0 && passageMm > 0) plan = planDrainHolesDetailed(grid, sides, diameterMm, passageMm);
+  return { ...plan, voxelMm };
 }
 
 function meshSize(mesh: MeshData): { x: number; y: number; z: number } {
