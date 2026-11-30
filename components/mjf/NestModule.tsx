@@ -34,6 +34,7 @@ import { renderThumbnail } from "@/lib/mjf/thumbnail";
 import { useWakeLock } from "@/lib/ui/useWakeLock";
 import { buildNestDebugPackage, nestDebugSnapshot } from "@/lib/nesting/debug";
 import { buildNestPackage } from "@/lib/nesting/exportBuild";
+import { minimalInterlockRemoval } from "@/lib/nesting/interlock";
 import { buildId, buildReportHtml, partColor } from "@/lib/nesting/report";
 import type { NestPart, NestResult } from "@/lib/nesting/types";
 import { loadStlFile, normalizePartName, parseQuantityCsv } from "@/lib/parts/intake";
@@ -647,6 +648,57 @@ export function NestModule() {
       };
     });
 
+  // --- Locked parts --------------------------------------------------------
+  const [editing, setEditing] = useState(false);
+  const interlockRemoval = useMemo(
+    () => (build && build.interlocked.length > 0 ? minimalInterlockRemoval(build, result?.nestedParts ?? runParts()) : []),
+    [build, result, runParts]
+  );
+  const fixInterlocks = async (mode: "rearrange" | "remove"): Promise<void> => {
+    if (!result || !build || editing) return;
+    setEditing(true);
+    try {
+      const before = build.interlocked.length;
+      const r = await runMjfJob("nestEdit", {
+        parts: result.nestedParts ?? runParts(),
+        machine,
+        settings: runMeta.current?.settings ?? settings,
+        build,
+        edit: mode === "remove" ? { mode, remove: interlockRemoval } : { mode },
+      }).promise;
+      const unplaced = result.unplaced.map((u) => ({ ...u }));
+      for (const gone of r.removed) {
+        const entry = unplaced.find((u) => u.partId === gone.partId);
+        if (entry) entry.count++;
+        else unplaced.push({ partId: gone.partId, count: 1, reason: "nextBuild", reasonHe: "הוצא מהעוגה כדי שלא יישאר לכוד; ממתין לעוגה הבאה" });
+      }
+      setResult({
+        ...result,
+        builds: result.builds.map((b) => (b.index === build.index ? r.build : b)),
+        placed: result.placed - r.removed.length,
+        unplaced,
+      });
+      setExported((list) => list.filter((i) => i !== build.index));
+      const left = r.build.interlocked.length;
+      const moved = before - left - r.removed.length;
+      setMessages([
+        left === 0
+          ? {
+              tone: "info",
+              text:
+                mode === "remove"
+                  ? `${HE.parts(r.removed.length)} הוצאו מהעוגה וחזרו לתור. לא נשארו חלקים לכודים.`
+                  : `לא נשארו חלקים לכודים: ${moved > 0 ? `${HE.parts(moved)} קיבלו מקום חדש` : "אף חלק לא קיבל מקום חדש"}${r.removed.length > 0 ? `, ו-${HE.parts(r.removed.length)} שלא נמצא להם מקום חזרו לתור` : ""}.`,
+            }
+          : { tone: "warn", text: `נשארו ${HE.parts(left)} לכודים גם אחרי הניסיון. אפשר להוציא אותם מהעוגה, או לקנן מחדש בלי מיקום בתוך חללים.` },
+      ]);
+    } catch (err) {
+      setMessages([{ tone: "error", text: `העדכון נכשל: ${err instanceof Error ? err.message : "שגיאה לא צפויה"}` }]);
+    } finally {
+      setEditing(false);
+    }
+  };
+
   // --- Debug file ---------------------------------------------------------
   const debugInput = () => {
     const nav = navigator as Navigator & { deviceMemory?: number };
@@ -1172,7 +1224,18 @@ export function NestModule() {
         {notes}
         {build && build.interlocked.length > 0 && (
           <Notice tone="error" testId="nest-interlocked">
-            {HE.parts(build.interlocked.length)} בעוגה הזו לכודים בתוך חלק אחר או שלובים בו, ולא ניתן יהיה להפריד אותם אחרי ההדפסה. בטלו את ״מותר למקם חלק בתוך חלל״ בהגדרות המתקדמות וקננו מחדש.
+            {HE.parts(build.interlocked.length)} בעוגה הזו לכודים בתוך חלק אחר או שלובים בו, ולא ניתן יהיה להפריד אותם אחרי ההדפסה. אפשר לפתור את זה כאן:
+            <span className="mt-2 flex flex-col gap-2">
+              <SecondaryButton onClick={() => void fixInterlocks("rearrange")} disabled={editing} testId="nest-interlock-rearrange">
+                נסה לסדר מחדש את החלקים הלכודים
+              </SecondaryButton>
+              <SecondaryButton onClick={() => void fixInterlocks("remove")} disabled={editing} testId="nest-interlock-remove">
+                הוצא מהעוגה את המינימום הנדרש ({HE.parts(interlockRemoval.length)})
+              </SecondaryButton>
+              <span className="text-xs">
+                הסידור מחדש מזיז רק את החלקים הלכודים ומשאיר את כל השאר במקום. ההוצאה בוחרת את החלקים שהכי פחות יחסרו (לא חובה, עדיפות נמוכה, קטנים) ומחזירה אותם לתור. דרך שלישית: לבטל את ״מותר למקם חלק בתוך חלל״ בהגדרות המתקדמות ולקנן מחדש.
+              </span>
+            </span>
           </Notice>
         )}
         {anyViolation && <Notice tone="error">נמצאו חלקים קרובים מהמרחק המינימלי. אל תייצאו את העוגה לפני בדיקה.</Notice>}

@@ -905,3 +905,81 @@ export async function nestBuilds(
     elapsedMs: now() - started,
   };
 }
+
+export interface BuildEdit {
+  build: BuildResult;
+  /** Parts taken out of the build, back to the queue. */
+  removed: { partId: string; instance: number }[];
+}
+
+/**
+ * Change one finished build without planning it again.
+ *
+ *  - `remove`: take these parts out and leave everything else where it is.
+ *  - `rearrange`: lift every part that is locked into a neighbour and place
+ *    it again with ALL the other parts treated as solid blocks, so it cannot
+ *    slip into anyone's cavity this time. A part that finds no such place
+ *    is taken out.
+ */
+export async function editBuild(
+  parts: NestPart[],
+  machine: MjfMachineProfile,
+  settings: MjfNestSettings,
+  build: BuildResult,
+  edit: { mode: "remove"; remove: { partId: string; instance: number }[] } | { mode: "rearrange" },
+  hooks: NestHooks = {}
+): Promise<BuildEdit> {
+  const frame = makeFrame(machine, settings);
+  const cache = new ShapeCache(settings);
+  const prepared = new Map(prepareParts(parts, frame, settings).map((p) => [p.part.id, p]));
+  const keyOf = (r: { partId: string; instance: number }): string => `${r.partId}#${r.instance}`;
+  const recKey = (r: PlacedRecord): string => `${r.instance.prepared.part.id}#${r.instance.instance}`;
+  const records: PlacedRecord[] = [];
+  for (const pl of build.placements) {
+    const p = prepared.get(pl.partId);
+    if (!p) continue;
+    records.push({
+      instance: { prepared: p, instance: pl.instance },
+      orientation: pl.orientationIndex,
+      ox: Math.round((pl.boundsMm.min[0] - frame.originMm[0]) / frame.h),
+      oy: Math.round((pl.boundsMm.min[1] - frame.originMm[1]) / frame.h),
+      oz: Math.round((pl.boundsMm.min[2] - frame.originMm[2]) / frame.h),
+      mask: cache.mask(p, pl.orientationIndex),
+    });
+  }
+  const finish = (kept: PlacedRecord[]): BuildEdit => {
+    const keptKeys = new Set(kept.map(recKey));
+    const next = toBuild(build.index, kept, frame, machine, settings, cache);
+    next.closedBy = build.closedBy ?? (kept.length < records.length ? "space" : null);
+    return {
+      build: next,
+      removed: records.filter((r) => !keptKeys.has(recKey(r))).map((r) => ({ partId: r.instance.prepared.part.id, instance: r.instance.instance })),
+    };
+  };
+
+  if (edit.mode === "remove") {
+    const drop = new Set(edit.remove.map(keyOf));
+    return finish(records.filter((r) => !drop.has(recKey(r))));
+  }
+
+  let current = records;
+  let result = finish(current);
+  for (let round = 0; round < 3 && result.build.interlocked.length > 0; round++) {
+    if (hooks.shouldStop?.()) break;
+    hooks.onProgress?.(0.2 + round * 0.25, "מסדר מחדש את החלקים הלכודים");
+    const held = new Set(result.build.interlocked.map((p) => keyOf(p.part)));
+    const original = new Map(current.map((r) => [recKey(r), r]));
+    const solid = current
+      .filter((r) => !held.has(recKey(r)))
+      .map((r) => ({ ...r, mask: cache.mask(r.instance.prepared, r.orientation, 0, true) }));
+    const redo = buildOrder(current.filter((r) => held.has(recKey(r))).map((r) => r.instance), new Set(), null);
+    // A fine step: these few parts are worth a thorough look for room.
+    const retry = await runPass(redo, frame, { ...settings, maxDensityPct: 100, searchStepMm: frame.h }, cache, {}, solid);
+    // The parts that stayed go back to their real masks; the moved ones keep
+    // their new places.
+    current = retry.placed.map((r) => (held.has(recKey(r)) ? r : (original.get(recKey(r)) ?? r)));
+    result = finish(current);
+  }
+  return result;
+}
+

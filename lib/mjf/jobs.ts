@@ -12,10 +12,10 @@ import { getGeometryKernel } from "@/lib/geometry/kernel";
 import type { MeshData } from "@/lib/geometry/meshData";
 import { repairMesh, type RepairStageReport } from "@/lib/geometry/repair/diagnose";
 import { nestWithCages } from "@/lib/nesting/cages";
-import { nestBuilds } from "@/lib/nesting/engine";
+import { editBuild, nestBuilds, type BuildEdit } from "@/lib/nesting/engine";
 import { separateBodies, splitToFitChamber, type PiecesResult } from "./partFixes";
 import { thickenWalls, widenGaps, type ReshapeResult } from "./reshape";
-import type { NestPart, NestResult } from "@/lib/nesting/types";
+import type { BuildResult, NestPart, NestResult } from "@/lib/nesting/types";
 import { previewRegions, runStrengthAnalysis, type RegionPreview, type StrengthResult, type StrengthScenario } from "@/lib/strength";
 import { voxelizeMesh } from "@/lib/voxel/voxelize";
 import { checkPart, type PartReport } from "./checks";
@@ -58,6 +58,16 @@ export interface MjfJobMap {
   pieces: {
     input: { mesh: MeshData; kind: "chamber" | "bodies"; chamberMm?: { x: number; y: number; z: number } };
     output: PiecesResult;
+  };
+  nestEdit: {
+    input: {
+      parts: NestPart[];
+      machine: MjfMachineProfile;
+      settings: MjfNestSettings;
+      build: BuildResult;
+      edit: { mode: "remove"; remove: { partId: string; instance: number }[] } | { mode: "rearrange" };
+    };
+    output: BuildEdit;
   };
   drainPlan: {
     input: { mesh: MeshData; sides: DrainSide[]; diameterMm: number; passageMm: number };
@@ -203,6 +213,14 @@ const handlers: { [N in MjfJobName]: Handler<N> } = {
   async regions(input, ctx) {
     ctx.onProgress(0.3, "מאתר את אזורי הקיבוע והעומס");
     return previewRegions(input.mesh, input.scenario, { maxElements: input.maxElements });
+  },
+
+  async nestEdit(input, ctx) {
+    ctx.onProgress(0.1, "מעדכן את העוגה");
+    return editBuild(input.parts, input.machine, input.settings, input.build, input.edit, {
+      onProgress: ctx.onProgress,
+      shouldStop: () => ctx.isCancelled(),
+    });
   },
 
   async nest(input, ctx) {
