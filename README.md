@@ -53,6 +53,43 @@ npm run bench      # performance budgets (fails above named thresholds)
 npm run batch -- --design x.formadesign.json --csv rows.csv --out batch.zip
 ```
 
+## MJF modules
+
+Two modules for an HP Jet Fusion 5620 live beside the editor as their own
+routes. They share the kernel, importers, exporters and UI primitives, and
+add a voxel engine of their own (`lib/voxel/`). `docs/MJF-PLAN.md` is the
+plan they were built against; its last section says what was built, what was
+measured and what was left out.
+
+- **Part preparation (`/mjf-prep`)** — load an STL, answer one question
+  about units if the part looks implausibly small, and get a list of
+  findings with a severity, an explanation and a fix where one exists: open
+  or self-intersecting mesh, chamber fit, thin walls, thick sections,
+  trapped powder, bodies about to fuse, warp risk. Hollow the part or fill it
+  with a gyroid lattice (a distance transform on a voxel grid, so the cost
+  does not depend on triangle count and the outer surface is untouched),
+  drill drain holes automatically, search for the shell that hits a target
+  weight, and estimate strength for seven load scenarios with a voxel
+  finite-element solver. PA12 and TPU.
+- **Build nesting (`/mjf-nest`)** — load many STL files with quantities,
+  mark parts mandatory, prioritise them, constrain their print orientation,
+  and plan as many builds as the pool needs. Placement runs on a bit-packed
+  voxel grid; every build is then checked against true mesh distances, and
+  parts that fail are re-placed. Optional sinter cages for tiny parts, and
+  detection of parts locked inside one another. Each build exports as 3MF
+  with build transforms, a flattened 3MF, positioned STL files, a CSV of
+  transforms and a printable build sheet with an unpacking map.
+
+```bash
+npm run nest -- --dir parts/ --csv quantities.csv --out builds/
+```
+
+Honest limits: nothing here has been verified against HP SmartStream 3D
+Build Manager, Materialise Magics or a real print — the 3MF files round-trip
+through this app's own importer and that is all that is known. Strength
+results are linear estimates, not design approval. Several defaults are
+deliberately conservative guesses awaiting calibration; the plan marks which.
+
 ## V7 features
 
 Everything in V7 sits at the import boundary (`docs/V7-PLAN.md` is the plan it
