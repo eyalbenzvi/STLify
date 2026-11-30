@@ -264,6 +264,17 @@ describe("nestBuilds", () => {
     expect(result.builds[0].spacingViolations).toHaveLength(0);
   });
 
+  it("stops searching as soon as every part is placed", async () => {
+    const result = await nestBuilds(
+      [part("a", [60, 40, 20], { quantity: 12 }), part("b", [30, 30, 30], { quantity: 20 })],
+      machine,
+      settings({ timeBudgetSec: 60 })
+    );
+    expect(result.placed).toBe(32);
+    expect(result.builds).toHaveLength(1);
+    expect(result.iterations).toBe(1);
+  });
+
   it("still gives a higher rank the place when not everything fits", async () => {
     const result = await nestBuilds(
       [

@@ -737,9 +737,9 @@ export async function nestBuilds(
       if (now() - buildStart >= budgetPerBuildMs) break;
       // A search that has stopped finding anything is not worth the budget.
       if (stale >= 25) break;
-      // With nothing left over only the height can still improve; a few
-      // fruitless tries are enough to call it.
-      if (best && best.placed.length === pool.length && stale >= 6) break;
+      // Everything that was waiting is in: the job is done. Further passes
+      // could only shave the height, and the operator is waiting.
+      if (best && best.placed.length === pool.length) break;
       // Vary what actually changes the result: the sampling step as well as
       // the order.
       const stepMm = settings.searchStepMm * [1, 2, 0.67, 1.5][pass % 4];
