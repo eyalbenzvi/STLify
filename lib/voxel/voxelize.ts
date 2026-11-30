@@ -148,3 +148,44 @@ export function fillGridFromMesh(grid: VoxelGrid, mesh: MeshData): number {
   }
   return oddColumns;
 }
+
+/**
+ * Mark every voxel a triangle passes through, by sampling it densely.
+ *
+ * Centre sampling cannot see what is thinner than a voxel: a 0.5 mm slot cut
+ * into a block vanishes, and so does a 1 mm sheet. Consumers that must not
+ * miss the real surface — collision masks, the hollowing shell — add this
+ * conservative layer on top of the parity fill. `target` may be the grid's
+ * own data or a separate mask of the same size.
+ */
+export function markSurfaceVoxels(grid: VoxelGrid, mesh: MeshData, target: Uint8Array): void {
+  const { nx, ny, nz, voxelMm: h, origin } = grid;
+  const data = target;
+  const p = mesh.positions;
+  const idx = mesh.indices;
+  const step = h * 0.5;
+  const mark = (x: number, y: number, z: number): void => {
+    const i = Math.min(nx - 1, Math.max(0, Math.floor((x - origin.x) / h)));
+    const j = Math.min(ny - 1, Math.max(0, Math.floor((y - origin.y) / h)));
+    const k = Math.min(nz - 1, Math.max(0, Math.floor((z - origin.z) / h)));
+    data[i + nx * (j + ny * k)] = 1;
+  };
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3;
+    const ax = p[a], ay = p[a + 1], az = p[a + 2];
+    const ux = p[b] - ax, uy = p[b + 1] - ay, uz = p[b + 2] - az;
+    const vx = p[c] - ax, vy = p[c + 1] - ay, vz = p[c + 2] - az;
+    const lu = Math.hypot(ux, uy, uz);
+    const lv = Math.hypot(vx, vy, vz);
+    const lw = Math.hypot(ux - vx, uy - vy, uz - vz);
+    const n = Math.max(1, Math.ceil(Math.max(lu, lv, lw) / step));
+    for (let s = 0; s <= n; s++) {
+      for (let q = 0; q <= n - s; q++) {
+        const fu = s / n;
+        const fv = q / n;
+        mark(ax + ux * fu + vx * fv, ay + uy * fu + vy * fv, az + uz * fu + vz * fv);
+      }
+    }
+  }
+}
+

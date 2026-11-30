@@ -4,7 +4,8 @@ import { findTrappedCavities } from "@/lib/voxel/cavities";
 import { voxelizeMesh } from "@/lib/voxel/voxelize";
 import { boxMesh } from "@/lib/testing/meshFixtures";
 import { buildCost, buildQuantities, partShare, standalonePartEstimate } from "../cost";
-import { LightenError, drillDrainHoles, lightenPart, planDrainHoles, solveShellForVolume } from "../lighten";
+import { MeshBvh } from "@/lib/geometry/bvh";
+import { LightenError, drillDrainHoles, lightenPart, manualDrainHole, planDrainHoles, solveShellForVolume } from "../lighten";
 import { massProperties } from "../massProperties";
 import { EMPTY_COST_RATES, getMjfMachine, getMjfMaterial } from "../profiles";
 
@@ -57,7 +58,7 @@ describe("drain holes", () => {
     const hollow = lightenPart(kernel, boxMesh(40, 40, 40), { shellMm: 3, lattice: null, maxVoxels: 300_000 });
     const { grid } = voxelizeMesh(hollow.mesh, 1, { padVoxels: 2 });
     expect(findTrappedCavities(grid).cavities.length).toBe(1);
-    const holes = planDrainHoles(grid, 2, 5);
+    const holes = planDrainHoles(grid, ["z-", "z+"], 5);
     expect(holes).toHaveLength(2);
     expect(holes[0].direction.z).toBe(-1);
     expect(holes[1].direction.z).toBe(1);
@@ -67,6 +68,40 @@ describe("drain holes", () => {
     expect(drained.warningsHe).toHaveLength(0);
     expect(massProperties(drained.mesh).volumeMm3).toBeLessThan(hollow.volumeAfterMm3);
     expect(liveSolidCount()).toBe(live);
+  });
+});
+
+describe("manual and sideways drain holes", () => {
+  it("plans a hole on any requested side", async () => {
+    const kernel = await getGeometryKernel();
+    const hollow = lightenPart(kernel, boxMesh(40, 40, 40), { shellMm: 3, lattice: null, maxVoxels: 300_000 });
+    const { grid } = voxelizeMesh(hollow.mesh, 1, { padVoxels: 2 });
+    const holes = planDrainHoles(grid, ["x+"], 4);
+    expect(holes).toHaveLength(1);
+    expect(holes[0].direction).toEqual({ x: 1, y: 0, z: 0 });
+    expect(drillDrainHoles(kernel, hollow.mesh, holes, 1).remainingTrappedMm3).toBe(0);
+  });
+
+  it("drills where the user clicked, to the depth of the wall there", async () => {
+    const kernel = await getGeometryKernel();
+    const hollow = lightenPart(kernel, boxMesh(40, 40, 40), { shellMm: 3, lattice: null, maxVoxels: 300_000 });
+    // A click in the middle of the +Y face.
+    const hole = manualDrainHole(new MeshBvh(hollow.mesh), { x: 20, y: 40, z: 20 }, { x: 0, y: 1, z: 0 }, 4);
+    expect(hole.side).toBeNull();
+    expect(hole.direction.y).toBeCloseTo(1, 6);
+    // Wall is about 3 mm: the hole runs from inside the void to past the face.
+    expect(hole.lengthMm).toBeGreaterThan(9);
+    expect(hole.lengthMm).toBeLessThan(13);
+    const drained = drillDrainHoles(kernel, hollow.mesh, [hole], 1);
+    expect(drained.remainingTrappedMm3).toBe(0);
+  });
+
+  it("drills along a slanted normal", async () => {
+    const kernel = await getGeometryKernel();
+    const hollow = lightenPart(kernel, boxMesh(40, 40, 40), { shellMm: 3, lattice: null, maxVoxels: 300_000 });
+    const n = { x: 0.3, y: 0, z: 0.954 };
+    const hole = manualDrainHole(new MeshBvh(hollow.mesh), { x: 20, y: 20, z: 40 }, n, 4);
+    expect(drillDrainHoles(kernel, hollow.mesh, [hole], 1).remainingTrappedMm3).toBe(0);
   });
 });
 
@@ -120,5 +155,29 @@ describe("cost", () => {
     expect(est.fusedGrams).toBeCloseTo(50.5, 3);
     expect(est.shareOfBuild).toBeGreaterThan(0);
     expect(est.cost.cost).toBeNull();
+  });
+});
+
+describe("hollowing next to features thinner than a voxel", () => {
+  it("does not pierce the wall of a narrow slot", async () => {
+    const kernel = await getGeometryKernel();
+    // A 40 mm block with a 0.4 mm wide, 20 mm deep slot cut into its top:
+    // invisible to a 1 mm centre-sampled grid.
+    const block = kernel.box(40, 40, 40, false);
+    const slot = kernel.box(0.4, 30, 20, false).translate(19.8, 5, 20);
+    const slotted = block.subtract(slot);
+    const mesh = slotted.toMeshData();
+    slotted.dispose();
+    const out = lightenPart(kernel, mesh, { shellMm: 3, lattice: null, maxVoxels: 80_000 });
+    const result = kernel.fromMeshData(out.mesh);
+    // One body with one sealed void: genus 0 and exactly two shells.
+    const { splitComponents } = await import("@/lib/geometry/repair/cleanup");
+    expect(splitComponents(out.mesh)).toHaveLength(2);
+    expect(result.status).toBe("NoError");
+    result.solid.dispose();
+    const { grid } = voxelizeMesh(out.mesh, 0.5, { padVoxels: 2 });
+    const sealed = findTrappedCavities(grid).cavities.filter((c) => c.voxelCount >= 8);
+    expect(sealed).toHaveLength(1);
+    expect(out.savedFraction).toBeGreaterThan(0.3);
   });
 });

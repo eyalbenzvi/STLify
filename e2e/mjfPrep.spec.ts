@@ -20,7 +20,7 @@ async function openPrep(page: Page): Promise<void> {
 }
 
 /** Count viewer pixels matching a colour test — proves an overlay is DRAWN. */
-async function countPixels(page: Page, kind: "orange" | "blue"): Promise<number> {
+async function countPixels(page: Page, kind: "orange" | "blue" | "red"): Promise<number> {
   return page.evaluate(async (which) => {
     const canvas = document.querySelector("canvas") as HTMLCanvasElement;
     const image = new Image();
@@ -35,7 +35,11 @@ async function countPixels(page: Page, kind: "orange" | "blue"): Promise<number>
     let n = 0;
     for (let i = 0; i < d.length; i += 4) {
       const r = d[i], g = d[i + 1], b = d[i + 2];
-      if (which === "orange" ? r > 170 && g > 50 && g < 190 && b < 90 : b > 130 && r < 110 && b > r + 60) n++;
+      const hit =
+        which === "orange" ? r > 170 && g > 50 && g < 190 && b < 90
+        : which === "red" ? r > 180 && g < 80 && b < 80
+        : b > 130 && r < 110 && b > r + 60;
+      if (hit) n++;
     }
     return n;
   }, kind);
@@ -73,6 +77,19 @@ test("asks about units, checks, lightens, drains, analyses and exports", async (
   expect(hollow).toBeLessThan(before * 0.9);
   await expect(page.getByTestId("kpi-trapped")).toBeVisible();
   await expect(page.getByTestId("kpi-status")).toContainText("חוסמות");
+
+  // Where the holes will go is shown BEFORE drilling, and a hole can be
+  // added by clicking the part.
+  await page.getByTestId("prep-drain-preview").click();
+  await expect(page.getByTestId("prep-drain-list")).toContainText("חור אוטומטי מלמטה");
+  await expect(page.getByTestId("prep-drain-list")).toContainText("חור אוטומטי מלמעלה");
+  await expect.poll(() => countPixels(page, "red"), { timeout: 15_000 }).toBeGreaterThan(40);
+  await page.getByTestId("prep-drain-pick").click();
+  await expect(page.getByTestId("prep-drain-picking")).toBeVisible();
+  const viewer = await page.getByTestId("mjf-viewer").boundingBox();
+  if (!viewer) throw new Error("viewer not laid out");
+  await page.mouse.click(viewer.x + viewer.width / 2, viewer.y + viewer.height / 2);
+  await expect(page.getByTestId("prep-drain-list")).toContainText("חור ידני 1");
 
   // Drain holes open the void: no trapped powder, nothing blocking.
   await page.getByTestId("prep-drain").click();
@@ -144,5 +161,24 @@ test("rejects a file that is not an STL", async ({ page }) => {
   await openPrep(page);
   await page.getByTestId("prep-file-input").setInputFiles({ name: "x.stl", mimeType: "model/stl", buffer: Buffer.from("not a mesh, sorry") });
   await expect(page.getByTestId("prep-message-error")).toBeVisible();
+  assertQuiet();
+});
+
+test("a hollowed tyre keeps one drainable void (thin treads must not pierce the shell)", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openPrep(page);
+  await page.getByTestId("prep-file-input").setInputFiles(sample("nasa_mars2020_wheel.stl"));
+  await page.getByTestId("prep-unit-accept").click();
+  await expect(page.getByTestId("prep-readiness")).toBeVisible({ timeout: 90_000 });
+  await page.getByTestId("step-improve").click();
+  await page.getByTestId("prep-lighten").click();
+  // The message must describe what the re-check found, and the drain tool
+  // must be usable: this is the case that used to leave it disabled.
+  await expect(page.getByTestId("prep-message-ok").or(page.getByTestId("prep-message-warn"))).toContainText("הוסיפו חורי ניקוז", { timeout: 180_000 });
+  await expect(page.getByTestId("kpi-trapped")).toBeVisible();
+  await expect(page.getByTestId("prep-drain")).toBeEnabled();
+  await page.getByTestId("prep-drain").click();
+  await expect(page.getByTestId("prep-history")).toContainText("חורי ניקוז", { timeout: 180_000 });
+  await expect(page.getByTestId("kpi-trapped")).toHaveCount(0);
   assertQuiet();
 });

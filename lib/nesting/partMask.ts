@@ -18,8 +18,8 @@
 import type { MeshData } from "@/lib/geometry/meshData";
 import { meshDataBounds } from "@/lib/geometry/meshData";
 import { distanceToSources } from "@/lib/voxel/distance";
-import { createGrid, type VoxelGrid } from "@/lib/voxel/grid";
-import { fillGridFromMesh } from "@/lib/voxel/voxelize";
+import { createGrid } from "@/lib/voxel/grid";
+import { fillGridFromMesh, markSurfaceVoxels } from "@/lib/voxel/voxelize";
 
 export interface RowMask {
   /** Mask dimensions in voxels. */
@@ -87,37 +87,6 @@ function packRows(nx: number, ny: number, nz: number, data: Uint8Array): RowMask
   const words = new Uint32Array(chunks.length * rowWords);
   chunks.forEach((c, r) => words.set(c, r * rowWords));
   return { nx, ny, nz, rowWords, rowJ: Int32Array.from(js), rowK: Int32Array.from(ks), words, count };
-}
-
-/** Mark every voxel a triangle passes through, by sampling it densely. */
-function markSurface(grid: VoxelGrid, mesh: MeshData): void {
-  const { nx, ny, nz, voxelMm: h, origin, data } = grid;
-  const p = mesh.positions;
-  const idx = mesh.indices;
-  const step = h * 0.5;
-  const mark = (x: number, y: number, z: number): void => {
-    const i = Math.min(nx - 1, Math.max(0, Math.floor((x - origin.x) / h)));
-    const j = Math.min(ny - 1, Math.max(0, Math.floor((y - origin.y) / h)));
-    const k = Math.min(nz - 1, Math.max(0, Math.floor((z - origin.z) / h)));
-    data[i + nx * (j + ny * k)] = 1;
-  };
-  for (let t = 0; t < idx.length; t += 3) {
-    const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3;
-    const ax = p[a], ay = p[a + 1], az = p[a + 2];
-    const ux = p[b] - ax, uy = p[b + 1] - ay, uz = p[b + 2] - az;
-    const vx = p[c] - ax, vy = p[c + 1] - ay, vz = p[c + 2] - az;
-    const lu = Math.hypot(ux, uy, uz);
-    const lv = Math.hypot(vx, vy, vz);
-    const lw = Math.hypot(ux - vx, uy - vy, uz - vz);
-    const n = Math.max(1, Math.ceil(Math.max(lu, lv, lw) / step));
-    for (let s = 0; s <= n; s++) {
-      for (let q = 0; q <= n - s; q++) {
-        const fu = s / n;
-        const fv = q / n;
-        mark(ax + ux * fu + vx * fv, ay + uy * fu + vy * fv, az + uz * fu + vz * fv);
-      }
-    }
-  }
 }
 
 /** Close concavities: fill voxels enclosed by the part along two or more axes. */
@@ -217,7 +186,7 @@ export function buildPartMask(oriented: MeshData, options: PartMaskOptions): Par
   fillGridFromMesh(grid, oriented);
   let interiorCount = 0;
   for (let i = 0; i < grid.data.length; i++) interiorCount += grid.data[i];
-  markSurface(grid, oriented);
+  markSurfaceVoxels(grid, oriented, grid.data);
   const solid = options.fillConcavities ? fillShadows(nx, ny, nz, grid.data) : grid.data;
 
   const dist = distanceToSources(nx, ny, nz, solid);

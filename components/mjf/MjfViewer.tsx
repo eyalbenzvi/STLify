@@ -26,6 +26,16 @@ export interface ViewerInstances {
   matrices: Float32Array;
 }
 
+/** A cylinder drawn through the part, e.g. a planned drain hole. */
+export interface ViewerMarker {
+  /** Start point in the PART's coordinates, mm. */
+  fromMm: { x: number; y: number; z: number };
+  /** Unit direction of the axis. */
+  direction: { x: number; y: number; z: number };
+  lengthMm: number;
+  diameterMm: number;
+}
+
 export interface MjfViewerProps {
   chamberMm: { x: number; y: number; z: number };
   /** One part, centred on the chamber floor for display. */
@@ -33,6 +43,13 @@ export interface MjfViewerProps {
   instances?: ViewerInstances[];
   /** Hide everything above this height, mm. */
   clipHeightMm?: number | null;
+  /** Markers drawn over the single part (always visible, even inside it). */
+  markers?: ViewerMarker[];
+  /**
+   * Called when the single part is clicked (not dragged), with the point and
+   * outward normal in the part's coordinates. Turns the cursor into a crosshair.
+   */
+  onPick?: (point: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }) => void;
   /** What the camera frames. */
   frame: "part" | "chamber";
   /** Changes whenever the camera should re-frame. */
@@ -107,12 +124,51 @@ function InstancedPart({ group, plane }: { group: ViewerInstances; plane: THREE.
   );
 }
 
-function SinglePart({ part, plane }: { part: NonNullable<MjfViewerProps["part"]>; plane: THREE.Plane | null }) {
+function Marker({ marker }: { marker: ViewerMarker }) {
+  const { position, quaternion } = useMemo(() => {
+    const dir = new THREE.Vector3(marker.direction.x, marker.direction.y, marker.direction.z).normalize();
+    return {
+      position: new THREE.Vector3(marker.fromMm.x, marker.fromMm.y, marker.fromMm.z).addScaledVector(dir, marker.lengthMm / 2),
+      // three's cylinder runs along +Y.
+      quaternion: new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir),
+    };
+  }, [marker]);
+  return (
+    <mesh position={position} quaternion={quaternion} renderOrder={10}>
+      <cylinderGeometry args={[marker.diameterMm / 2, marker.diameterMm / 2, marker.lengthMm, 24]} />
+      {/* Drawn over everything: a hole inside the part must still be seen. */}
+      <meshBasicMaterial color="#dc2626" depthTest={false} transparent opacity={0.85} />
+    </mesh>
+  );
+}
+
+function SinglePart({
+  part,
+  plane,
+  onPick,
+}: {
+  part: NonNullable<MjfViewerProps["part"]>;
+  plane: THREE.Plane | null;
+  onPick?: MjfViewerProps["onPick"];
+}) {
   const geometry = useMemo(() => coloredGeometry(part.mesh, part.triangleColors), [part.mesh, part.triangleColors]);
   useEffect(() => () => geometry.dispose(), [geometry]);
   const hasColors = !!geometry.getAttribute("color");
   return (
-    <mesh geometry={geometry}>
+    <mesh
+      geometry={geometry}
+      onClick={
+        onPick
+          ? (e) => {
+              // A drag that orbits the camera also ends in a click event.
+              if (e.delta > 4 || !e.face) return;
+              e.stopPropagation();
+              const local = e.object.worldToLocal(e.point.clone());
+              onPick({ x: local.x, y: local.y, z: local.z }, { x: e.face.normal.x, y: e.face.normal.y, z: e.face.normal.z });
+            }
+          : undefined
+      }
+    >
       {/* Keyed on purpose: switching vertex colours on needs a new shader
           program, which three.js only builds for a new material. */}
       <meshStandardMaterial
@@ -193,7 +249,7 @@ function ClippingSwitch({ enabled }: { enabled: boolean }) {
 }
 
 export function MjfViewer(props: MjfViewerProps) {
-  const { chamberMm, part, instances, clipHeightMm, frame } = props;
+  const { chamberMm, part, instances, clipHeightMm, frame, markers, onPick } = props;
   const plane = useMemo(
     () => (clipHeightMm != null ? new THREE.Plane(new THREE.Vector3(0, 0, -1), clipHeightMm) : null),
     [clipHeightMm]
@@ -236,6 +292,7 @@ export function MjfViewer(props: MjfViewerProps) {
       camera={{ fov: 38, up: [0, 0, 1], position: [-400, -600, 500], near: 1, far: 20000 }}
       gl={{ antialias: true, preserveDrawingBuffer: true }}
       data-testid="mjf-viewer"
+      style={{ cursor: onPick ? "crosshair" : undefined }}
     >
       <color attach="background" args={["#f1f5f9"]} />
       <ambientLight intensity={0.75} />
@@ -245,7 +302,8 @@ export function MjfViewer(props: MjfViewerProps) {
       <ChamberOutline size={chamberMm} floor={!part} />
       {part && (
         <group position={partOffset}>
-          <SinglePart part={part} plane={null} />
+          <SinglePart part={part} plane={null} onPick={onPick} />
+          {markers?.map((m, i) => <Marker key={i} marker={m} />)}
         </group>
       )}
       {instances?.map((g) => <InstancedPart key={g.key} group={g} plane={plane} />)}

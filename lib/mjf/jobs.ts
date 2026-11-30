@@ -7,6 +7,7 @@
  * run must not queue behind — or block — an editor rebuild.
  */
 
+import { MeshBvh } from "@/lib/geometry/bvh";
 import { getGeometryKernel } from "@/lib/geometry/kernel";
 import type { MeshData } from "@/lib/geometry/meshData";
 import { repairMesh, type RepairStageReport } from "@/lib/geometry/repair/diagnose";
@@ -19,9 +20,12 @@ import { checkPart, type PartReport } from "./checks";
 import {
   drillDrainHoles,
   lightenPart,
+  manualDrainHole,
   planDrainHoles,
   solveShellForVolume,
+  type DrainHole,
   type DrainOutcome,
+  type DrainSide,
   type LightenOutcome,
   type LightenSettings,
   type WeightTargetResult,
@@ -44,8 +48,21 @@ export interface MjfJobMap {
     output: { succeeded: boolean; mesh: MeshData | null; messageHe: string; stages: RepairStageReport[] };
   };
   lighten: { input: { mesh: MeshData; settings: LightenSettings }; output: LightenOutcome };
+  /** Where holes WOULD go, without changing the part. */
+  drainPlan: {
+    input: { mesh: MeshData; sides: DrainSide[]; diameterMm: number; passageMm: number };
+    output: { holes: DrainHole[] };
+  };
   drain: {
-    input: { mesh: MeshData; holesPerCavity: number; diameterMm: number };
+    input: {
+      mesh: MeshData;
+      /** Automatic holes: one per side per cavity. */
+      sides: DrainSide[];
+      /** Clicked spots, each with the surface normal there. */
+      manual: { point: Vec3; normal: Vec3 }[];
+      diameterMm: number;
+      passageMm: number;
+    };
     output: DrainOutcome;
   };
   weightTarget: {
@@ -114,18 +131,30 @@ const handlers: { [N in MjfJobName]: Handler<N> } = {
     return lightenPart(kernel, input.mesh, input.settings);
   },
 
+  async drainPlan(input, ctx) {
+    ctx.onProgress(0.2, "מאתר חללים סגורים");
+    return { holes: planAuto(input.mesh, input.sides, input.diameterMm, input.passageMm).holes };
+  },
+
   async drain(input, ctx) {
     ctx.onProgress(0.1, "מאתר חללים סגורים");
     const kernel = await getGeometryKernel();
-    const size = meshSize(input.mesh);
-    const voxelMm = Math.max(0.4, Math.cbrt((size.x * size.y * size.z) / 1_500_000));
-    const { grid } = voxelizeMesh(input.mesh, voxelMm, { padVoxels: 2 });
-    const holes = planDrainHoles(grid, input.holesPerCavity, input.diameterMm);
+    const auto = planAuto(input.mesh, input.sides, input.diameterMm, input.passageMm);
+    const holes = [...auto.holes];
+    if (input.manual.length > 0) {
+      const bvh = new MeshBvh(input.mesh);
+      for (const m of input.manual) holes.push(manualDrainHole(bvh, m.point, m.normal, input.diameterMm));
+    }
     if (holes.length === 0) {
-      return { mesh: input.mesh, holes: [], remainingTrappedMm3: 0, warningsHe: ["לא נמצאו חללים סגורים, ולכן לא נקדחו חורים."] };
+      return {
+        mesh: input.mesh,
+        holes: [],
+        remainingTrappedMm3: 0,
+        warningsHe: ["לא נמצא חלל שהאבקה כלואה בו, ולכן לא נקדחו חורים. אפשר להוסיף חור ידנית בלחיצה על החלק."],
+      };
     }
     ctx.onProgress(0.5, "קודח חורי ניקוז");
-    return drillDrainHoles(kernel, input.mesh, holes, voxelMm);
+    return drillDrainHoles(kernel, input.mesh, holes, auto.voxelMm);
   },
 
   async weightTarget(input, ctx) {
@@ -155,6 +184,19 @@ const handlers: { [N in MjfJobName]: Handler<N> } = {
     return nestWithCages(await getGeometryKernel(), input.parts, input.machine, input.settings, hooks);
   },
 };
+
+type Vec3 = { x: number; y: number; z: number };
+
+/** Automatic holes for a mesh: sealed cavities first, narrow-necked ones if none. */
+function planAuto(mesh: MeshData, sides: DrainSide[], diameterMm: number, passageMm: number): { holes: DrainHole[]; voxelMm: number } {
+  const size = meshSize(mesh);
+  const voxelMm = Math.max(0.4, Math.cbrt((size.x * size.y * size.z) / 1_500_000));
+  if (sides.length === 0) return { holes: [], voxelMm };
+  const { grid } = voxelizeMesh(mesh, voxelMm, { padVoxels: 2 });
+  let holes = planDrainHoles(grid, sides, diameterMm, 0);
+  if (holes.length === 0 && passageMm > 0) holes = planDrainHoles(grid, sides, diameterMm, passageMm);
+  return { holes, voxelMm };
+}
 
 function meshSize(mesh: MeshData): { x: number; y: number; z: number } {
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];

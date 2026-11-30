@@ -14,12 +14,13 @@
  * A plain hollow is the same thing with no lattice walls.
  */
 
+import type { MeshBvh } from "@/lib/geometry/bvh";
 import type { GeometryKernel, Solid } from "@/lib/geometry/kernel";
 import type { MeshData } from "@/lib/geometry/meshData";
 import { findTrappedCavities } from "@/lib/voxel/cavities";
-import { interiorDepthMm } from "@/lib/voxel/distance";
+import { distanceToSources, interiorDepthMm } from "@/lib/voxel/distance";
 import { chooseVoxelSize, gridIndex, trilinearSampler, type VoxelGrid } from "@/lib/voxel/grid";
-import { voxelizeMesh } from "@/lib/voxel/voxelize";
+import { markSurfaceVoxels, voxelizeMesh } from "@/lib/voxel/voxelize";
 import { massProperties } from "./massProperties";
 
 export class LightenError extends Error {
@@ -69,6 +70,65 @@ export function latticeDistance(kind: LatticeKind, cellMm: number): (x: number, 
 }
 
 const MAX_LEVELSET_CELLS = 10_000_000;
+
+/**
+ * Interior depth that also respects features thinner than a voxel.
+ *
+ * The plain interior depth measures from the voxelized surface, and centre
+ * sampling does not see what is narrower than a voxel. A tread groove or a
+ * thin slot is "solid" to it, so a void placed a shell-thickness below the
+ * voxel surface can come out through the groove's real wall — which is what
+ * happened on a tyre model: the shell was pierced in twenty places, leaving
+ * loose slivers and a cavity that was neither sealed nor drainable.
+ *
+ * Voxels that a triangle passes through although they sit well below the
+ * voxel surface are exactly those hidden features. They become a second set
+ * of distance sources, with a full voxel of margin for the unknown position
+ * of the surface inside its voxel. Ordinary faces are unaffected, so a plain
+ * block still gets the wall it was asked for.
+ */
+function conservativeDepthMm(grid: VoxelGrid, mesh: MeshData): Float32Array {
+  const depth = interiorDepthMm(grid);
+  const total = grid.data.length;
+  const touched = new Uint8Array(total);
+  markSurfaceVoxels(grid, mesh, touched);
+  const hidden = new Uint8Array(total);
+  let any = false;
+  for (let i = 0; i < total; i++) {
+    if (touched[i] && depth[i] > grid.voxelMm * 1.5) {
+      hidden[i] = 1;
+      any = true;
+    }
+  }
+  if (!any) return depth;
+  const dist = distanceToSources(grid.nx, grid.ny, grid.nz, hidden);
+  for (let i = 0; i < total; i++) {
+    if (depth[i] > 0) depth[i] = Math.max(0, Math.min(depth[i], (dist[i] - 1) * grid.voxelMm));
+  }
+  return depth;
+}
+
+/**
+ * Keep only the voids worth having.
+ *
+ * Wherever a part is only just thicker than two shells, the eroded region
+ * breaks up into crumbs: pockets of a few cubic millimetres that save no
+ * weight and each need their own drain hole. A void is kept when it is at
+ * least 1% of the largest one (and at least 30 mm³). Consumes `cavity`.
+ */
+function dropSmallVoids(kernel: GeometryKernel, cavity: Solid): Solid {
+  if (cavity.isEmpty()) return cavity;
+  const pieces = cavity.decompose();
+  if (pieces.length <= 1) return pieces.length === 1 ? pieces[0] : kernel.box(0, 0, 0, false);
+  const volumes = pieces.map((p) => p.volumeMm3());
+  const limit = Math.max(30, Math.max(...volumes) * 0.01);
+  const keep: Solid[] = [];
+  pieces.forEach((p, i) => {
+    if (volumes[i] >= limit) keep.push(p);
+    else p.dispose();
+  });
+  return keep.length === 0 ? kernel.box(0, 0, 0, false) : keep.length === 1 ? keep[0] : kernel.unionAll(keep);
+}
 
 /** Build the void solid for the given field over the grid's bounds. */
 function buildVoid(
@@ -130,7 +190,7 @@ export function lightenPart(kernel: GeometryKernel, mesh: MeshData, settings: Li
     warningsHe.push("החלק גדול ביחס לעובי הדופן שנבחר, ולכן עובי הדופן בפועל עשוי לסטות עד כמילימטר.");
   }
   const { grid } = voxelizeMesh(mesh, voxelMm, { padVoxels: 2 });
-  const depth = interiorDepthMm(grid);
+  const depth = conservativeDepthMm(grid, mesh);
   let deepest = 0;
   for (let i = 0; i < depth.length; i++) if (depth[i] > deepest) deepest = depth[i];
   if (deepest <= settings.shellMm + voxelMm) {
@@ -146,7 +206,7 @@ export function lightenPart(kernel: GeometryKernel, mesh: MeshData, settings: Li
   }
   let cavity: Solid | null = null;
   try {
-    cavity = buildVoid(kernel, grid, depth, settings, warningsHe);
+    cavity = dropSmallVoids(kernel, buildVoid(kernel, grid, depth, settings, warningsHe));
     if (cavity.isEmpty()) throw new LightenError("לא נוצר חלל. נסו דופן דקה יותר.");
     const result = solid.subtract(cavity);
     cavity = null;
@@ -185,6 +245,8 @@ export interface DrainHole {
   /** Length drilled, mm. */
   lengthMm: number;
   diameterMm: number;
+  /** The side an automatic hole was planned for; null for a clicked one. */
+  side: DrainSide | null;
 }
 
 export interface DrainOutcome {
@@ -195,29 +257,42 @@ export interface DrainOutcome {
   warningsHe: string[];
 }
 
-const DRILL_DIRECTIONS: { x: number; y: number; z: number }[] = [
-  { x: 0, y: 0, z: -1 },
-  { x: 0, y: 0, z: 1 },
-  { x: -1, y: 0, z: 0 },
-  { x: 1, y: 0, z: 0 },
-  { x: 0, y: -1, z: 0 },
-  { x: 0, y: 1, z: 0 },
+export type DrainSide = "z-" | "z+" | "x-" | "x+" | "y-" | "y+";
+
+/** Where a hole can be drilled from, in the order they are offered. */
+export const DRAIN_SIDES: { id: DrainSide; labelHe: string; direction: { x: number; y: number; z: number } }[] = [
+  { id: "z-", labelHe: "מלמטה", direction: { x: 0, y: 0, z: -1 } },
+  { id: "z+", labelHe: "מלמעלה", direction: { x: 0, y: 0, z: 1 } },
+  { id: "x-", labelHe: "משמאל (‎−X)", direction: { x: -1, y: 0, z: 0 } },
+  { id: "x+", labelHe: "מימין (‎+X)", direction: { x: 1, y: 0, z: 0 } },
+  { id: "y-", labelHe: "מלפנים (‎−Y)", direction: { x: 0, y: -1, z: 0 } },
+  { id: "y+", labelHe: "מאחור (‎+Y)", direction: { x: 0, y: 1, z: 0 } },
 ];
 
 /**
- * Plan drain holes for every sealed cavity: the first straight down from
- * the cavity's lowest point (powder leaves by gravity), the second straight
- * up from its highest (air gets in, and blasting has a through path), any
- * further ones sideways.
+ * Plan one drain hole per requested side for every cavity that cannot
+ * empty: from the cavity's extreme point on that side, straight out through
+ * the wall. Down lets powder leave by gravity; a second hole on the opposite
+ * side lets air in and gives blasting a through path.
+ *
+ * @param minPassageMm 0 plans for sealed cavities only; a positive value
+ *   also treats cavities behind a narrower opening as needing a hole.
  */
-export function planDrainHoles(grid: VoxelGrid, holesPerCavity: number, diameterMm: number): DrainHole[] {
-  const report = findTrappedCavities(grid, 0);
+export function planDrainHoles(
+  grid: VoxelGrid,
+  sides: DrainSide[],
+  diameterMm: number,
+  minPassageMm = 0
+): DrainHole[] {
+  const report = findTrappedCavities(grid, minPassageMm);
   const { nx, ny, nz, voxelMm: h, origin, data } = grid;
   const holes: DrainHole[] = [];
+  const minVoxels = minPassageMm > 0 ? Math.max(30, 50 / h ** 3) : 8;
   for (const cavity of report.cavities) {
-    if (cavity.voxelCount < 8) continue;
-    for (let n = 0; n < Math.min(holesPerCavity, DRILL_DIRECTIONS.length); n++) {
-      const dir = DRILL_DIRECTIONS[n];
+    if (cavity.voxelCount < minVoxels) continue;
+    for (const sideId of sides) {
+      const dir = DRAIN_SIDES.find((d) => d.id === sideId)?.direction;
+      if (!dir) continue;
       // Extreme cavity voxel along the drilling direction, nearest the
       // cavity's centroid in the other two axes.
       let best = -1;
@@ -247,14 +322,14 @@ export function planDrainHoles(grid: VoxelGrid, holesPerCavity: number, diameter
       let j = Math.floor(best / nx) % ny;
       let k = Math.floor(best / (nx * ny));
       const start = { x: origin.x + (i + 0.5) * h, y: origin.y + (j + 0.5) * h, z: origin.z + (k + 0.5) * h };
-      // Walk out through the wall until open air (an empty, non-trapped voxel).
+      // Walk out through the wall until open air.
       let steps = 0;
       let exited = false;
       while (!exited) {
         i += dir.x; j += dir.y; k += dir.z;
         steps++;
         // Leaving the grid, or reaching an empty voxel that is not part of a
-        // sealed void, both mean open air.
+        // trapped void, both mean open air.
         if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) exited = true;
         else {
           const idx = gridIndex(grid, i, j, k);
@@ -266,10 +341,52 @@ export function planDrainHoles(grid: VoxelGrid, holesPerCavity: number, diameter
         direction: dir,
         lengthMm: steps * h + diameterMm * 2,
         diameterMm,
+        side: sideId,
       });
     }
   }
   return holes;
+}
+
+/**
+ * A hole where the user clicked: straight in along the surface normal,
+ * through the wall and a little way into whatever is behind it. The wall
+ * thickness is measured by a ray, so the hole is as deep as that spot needs.
+ */
+export function manualDrainHole(
+  bvh: MeshBvh,
+  point: { x: number; y: number; z: number },
+  normal: { x: number; y: number; z: number },
+  diameterMm: number
+): DrainHole {
+  const len = Math.hypot(normal.x, normal.y, normal.z) || 1;
+  const n = { x: normal.x / len, y: normal.y / len, z: normal.z / len };
+  const eps = 0.02;
+  const hit = bvh.raycastClosest(
+    { x: point.x - n.x * eps, y: point.y - n.y * eps, z: point.z - n.z * eps },
+    { x: -n.x, y: -n.y, z: -n.z }
+  );
+  // No surface behind the click (or an implausibly deep one): fall back to
+  // a short hole rather than a spear through the part.
+  const wall = hit && hit.distance < 60 ? hit.distance + eps : diameterMm;
+  const depth = wall + diameterMm;
+  return {
+    fromMm: { x: point.x - n.x * depth, y: point.y - n.y * depth, z: point.z - n.z * depth },
+    direction: n,
+    lengthMm: depth + diameterMm,
+    diameterMm,
+    side: null,
+  };
+}
+
+/** Column-major matrix placing a +Z cylinder at `from`, pointing along `dir`. */
+function drillMatrix(from: { x: number; y: number; z: number }, dir: { x: number; y: number; z: number }): number[] {
+  const ref = Math.abs(dir.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+  let ux = ref.y * dir.z - ref.z * dir.y, uy = ref.z * dir.x - ref.x * dir.z, uz = ref.x * dir.y - ref.y * dir.x;
+  const ul = Math.hypot(ux, uy, uz);
+  ux /= ul; uy /= ul; uz /= ul;
+  const vx = dir.y * uz - dir.z * uy, vy = dir.z * ux - dir.x * uz, vz = dir.x * uy - dir.y * ux;
+  return [ux, uy, uz, 0, vx, vy, vz, 0, dir.x, dir.y, dir.z, 0, from.x, from.y, from.z, 1];
 }
 
 /** Drill planned holes and report whether anything is still sealed. */
@@ -287,15 +404,7 @@ export function drillDrainHoles(
   }
   let current = solid;
   for (const hole of holes) {
-    let drill = kernel.cylinder(hole.diameterMm / 2, hole.lengthMm, 32);
-    const d = hole.direction;
-    // The kernel's cylinder runs along +Z from the origin.
-    if (d.z === -1) drill = drill.rotate(180, 0, 0);
-    else if (d.x === 1) drill = drill.rotate(0, 90, 0);
-    else if (d.x === -1) drill = drill.rotate(0, -90, 0);
-    else if (d.y === 1) drill = drill.rotate(-90, 0, 0);
-    else if (d.y === -1) drill = drill.rotate(90, 0, 0);
-    drill = drill.translate(hole.fromMm.x, hole.fromMm.y, hole.fromMm.z);
+    const drill = kernel.cylinder(hole.diameterMm / 2, hole.lengthMm, 32).transform(drillMatrix(hole.fromMm, hole.direction));
     current = current.subtract(drill);
   }
   try {
