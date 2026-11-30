@@ -1,0 +1,120 @@
+import { describe, expect, it } from "vitest";
+import { boxMesh, hollowBoxMesh, mergeMeshes } from "@/lib/testing/meshFixtures";
+import { checkChamberFit } from "../chamberFit";
+import { checkPart } from "../checks";
+import { massGrams, massProperties } from "../massProperties";
+import { DEFAULT_DESIGN_RULES, getMjfMachine, getMjfMaterial } from "../profiles";
+import { detectUnits, scaleMesh } from "../units";
+import { measureWallThickness } from "../wallThickness";
+
+const machine = getMjfMachine("hpJetFusion5620");
+const pa12 = getMjfMaterial("pa12");
+const check = (mesh: Parameters<typeof checkPart>[0]) =>
+  checkPart(mesh, machine, pa12, DEFAULT_DESIGN_RULES, { maxVoxels: 400_000 });
+const ids = (r: ReturnType<typeof check>) => r.findings.map((f) => `${f.id}:${f.severity}`);
+
+describe("massProperties", () => {
+  it("is exact for a box away from the origin", () => {
+    const m = massProperties(boxMesh(10, 20, 30, [5, -4, 100]));
+    expect(m.volumeMm3).toBeCloseTo(6000, 3);
+    expect(m.surfaceAreaMm2).toBeCloseTo(2 * (200 + 300 + 600), 3);
+    expect(m.centerMm.x).toBeCloseTo(10, 4);
+    expect(m.centerMm.y).toBeCloseTo(6, 4);
+    expect(m.centerMm.z).toBeCloseTo(115, 3);
+    // Box inertia about its centre: V/12 · (b² + c²).
+    expect(m.inertiaUnitDensity[0]).toBeCloseTo((6000 / 12) * (400 + 900), 0);
+    expect(m.inertiaUnitDensity[2]).toBeCloseTo((6000 / 12) * (100 + 400), 0);
+  });
+
+  it("subtracts an inward-wound cavity", () => {
+    expect(massProperties(hollowBoxMesh(20, 10)).volumeMm3).toBeCloseTo(7000, 2);
+  });
+
+  it("converts volume to grams", () => {
+    expect(massGrams(1000, 1.01)).toBeCloseTo(1.01, 6);
+  });
+});
+
+describe("measureWallThickness", () => {
+  it("measures a slab and reports thin area", () => {
+    const w = measureWallThickness(boxMesh(40, 40, 0.8));
+    expect(w.minMm).toBeCloseTo(0.8, 3);
+    expect(w.areaBelow(1)).toBeCloseTo(3200, 0);
+    expect(w.areaBelow(0.5)).toBe(0);
+  });
+});
+
+describe("checkChamberFit", () => {
+  const chamber = machine.buildVolumeMm;
+  it("classifies straight, rotated, diagonal and too large", () => {
+    expect(checkChamberFit(boxMesh(300, 200, 100), chamber).fit).toBe("fits");
+    expect(checkChamberFit(boxMesh(100, 370, 100), chamber).fit).toBe("fitsRotated");
+    expect(checkChamberFit(boxMesh(500, 10, 10), chamber).fit).toBe("fitsDiagonally");
+    expect(checkChamberFit(boxMesh(700, 10, 10), chamber).fit).toBe("tooLarge");
+  });
+});
+
+describe("detectUnits", () => {
+  it("accepts millimetre-sized parts and questions tiny ones", () => {
+    expect(detectUnits(boxMesh(80, 40, 20)).confident).toBe(true);
+    const inch = detectUnits(boxMesh(5, 2.5, 1.4));
+    expect(inch.suggested).toBe("inch");
+    expect(inch.questionHe).toContain("אינצ");
+    expect(detectUnits(boxMesh(0.04, 0.01, 0.05)).suggested).toBe("m");
+    const scaled = scaleMesh(boxMesh(5, 2, 1), 25.4);
+    expect(massProperties(scaled).sizeMm.x).toBeCloseTo(127, 3);
+  });
+});
+
+describe("checkPart", () => {
+  it("passes a well-proportioned block", () => {
+    const r = check(boxMesh(40, 30, 6));
+    expect(r.printable).toBe(true);
+    expect(r.findings).toHaveLength(0);
+    expect(r.weightGrams).toBeCloseTo(7.27, 1);
+    expect(r.maxSectionMm).toBeGreaterThan(5);
+    expect(r.maxSectionMm).toBeLessThan(7);
+  });
+
+  it("flags a thick block and offers hollowing", () => {
+    const r = check(boxMesh(60, 60, 40));
+    const thick = r.findings.find((f) => f.id === "thickSection");
+    expect(thick?.fix).toBe("hollow");
+    expect(r.maxSectionMm).toBeGreaterThan(36);
+    expect(r.printable).toBe(true);
+    // Triangles on the big faces see the thick section behind them.
+    expect(Math.max(...r.sectionThickness)).toBeGreaterThan(30);
+  });
+
+  it("flags thin walls as an error below the hard limit", () => {
+    expect(ids(check(boxMesh(50, 50, 0.4)))).toContain("thinWall:error");
+    expect(ids(check(boxMesh(50, 50, 0.8)))).toContain("thinWall:warn");
+  });
+
+  it("finds sealed powder and adds its weight", () => {
+    const r = check(hollowBoxMesh(30, 20));
+    expect(ids(r)).toContain("trappedPowder:error");
+    expect(r.printable).toBe(false);
+    // 8 cm³ of loose powder at 0.425 g/cm³.
+    expect(r.trappedPowderGrams).toBeGreaterThan(2.8);
+    expect(r.trappedPowderGrams).toBeLessThan(4);
+  });
+
+  it("reports an open mesh", () => {
+    const box = boxMesh(20, 20, 20);
+    const open = { positions: box.positions, indices: box.indices.slice(6) };
+    const r = check(open);
+    expect(ids(r)).toContain("meshOpen:error");
+  });
+
+  it("reports the chamber, warp and close bodies", () => {
+    expect(ids(check(boxMesh(700, 20, 20)))).toContain("chamber:error");
+    expect(ids(check(boxMesh(300, 200, 3)))).toContain("warp:warn");
+    const near = mergeMeshes([boxMesh(20, 20, 20), boxMesh(20, 20, 20, [20.2, 0, 0])]);
+    expect(ids(check(near))).toContain("bodyClearance:warn");
+    const far = mergeMeshes([boxMesh(20, 20, 20), boxMesh(20, 20, 20, [30, 0, 0])]);
+    const r = check(far);
+    expect(ids(r)).toContain("multiBody:info");
+    expect(r.bodyCount).toBe(2);
+  });
+});
