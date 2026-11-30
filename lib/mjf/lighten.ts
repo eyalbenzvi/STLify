@@ -19,7 +19,7 @@ import type { GeometryKernel, Solid } from "@/lib/geometry/kernel";
 import type { MeshData } from "@/lib/geometry/meshData";
 import { findTrappedCavities } from "@/lib/voxel/cavities";
 import { distanceToSources, interiorDepthMm } from "@/lib/voxel/distance";
-import { chooseVoxelSize, gridIndex, trilinearSampler, type VoxelGrid } from "@/lib/voxel/grid";
+import { chooseVoxelSize, trilinearSampler, type VoxelGrid } from "@/lib/voxel/grid";
 import { markSurfaceVoxels, voxelizeMesh } from "@/lib/voxel/voxelize";
 import { massProperties } from "./massProperties";
 
@@ -282,83 +282,242 @@ export const DRAIN_SIDES: { id: DrainSide; labelHe: string; direction: { x: numb
   { id: "y+", labelHe: "מאחור (‎+Y)", direction: { x: 0, y: 1, z: 0 } },
 ];
 
+export interface DrainPlan {
+  holes: DrainHole[];
+  /** What the planner could not do as asked, for the operator. */
+  notesHe: string[];
+}
+
+interface DrainCandidate {
+  side: DrainSide;
+  /** Voxel of the cavity the hole starts from. */
+  i: number;
+  j: number;
+  k: number;
+  /** Solid voxels between the cavity and open air. */
+  wall: number;
+  score: number;
+}
+
+/**
+ * Every sound place to drill one cavity from one side.
+ *
+ * A hole is sound where the drill meets a flat patch of wall and nothing
+ * else: the cavity is as wide as the hole plus a margin (so the drill does
+ * not chew into the side walls or a rib), the outer surface is level over
+ * the same patch (so the hole is not on an edge, a step or a boss), and the
+ * way out is open air with room for the powder to leave. Thin wall and
+ * roomy surroundings score best.
+ */
+function drainCandidates(
+  grid: VoxelGrid,
+  trapped: Uint8Array,
+  cavity: { min: { i: number; j: number; k: number }; max: { i: number; j: number; k: number }; centroid: { x: number; y: number; z: number } },
+  side: DrainSide,
+  diameterMm: number,
+  marginMm: number
+): DrainCandidate[] {
+  const dir = DRAIN_SIDES.find((d) => d.id === side)?.direction;
+  if (!dir) return [];
+  const { nx, ny, nz, voxelMm: h, origin, data } = grid;
+  const axis = dir.x !== 0 ? 0 : dir.y !== 0 ? 1 : 2;
+  const sign = dir.x + dir.y + dir.z;
+  const ua = axis === 0 ? 1 : 0;
+  const va = axis === 2 ? 1 : 2;
+  const dims = [nx, ny, nz];
+  const lo = [cavity.min.i, cavity.min.j, cavity.min.k];
+  const hi = [cavity.max.i, cavity.max.j, cavity.max.k];
+  const nu = hi[ua] - lo[ua] + 1;
+  const nv = hi[va] - lo[va] + 1;
+  const at = (u: number, v: number, w: number): number => {
+    const c = [0, 0, 0];
+    c[ua] = u; c[va] = v; c[axis] = w;
+    return c[0] + nx * (c[1] + ny * c[2]);
+  };
+  // Per column: the cavity voxel nearest the requested side, the wall beyond
+  // it, and whether the way out is clear.
+  const top = new Int32Array(nu * nv).fill(-1);
+  const wall = new Int32Array(nu * nv).fill(-1);
+  const blocked = new Uint8Array(nu * nv);
+  const clearNeed = Math.ceil(diameterMm / h) + 1;
+  for (let v = 0; v < nv; v++) {
+    for (let u = 0; u < nu; u++) {
+      const gu = lo[ua] + u, gv = lo[va] + v;
+      let w = sign > 0 ? hi[axis] : lo[axis];
+      for (; w >= lo[axis] && w <= hi[axis]; w -= sign) if (trapped[at(gu, gv, w)]) break;
+      if (w < lo[axis] || w > hi[axis]) continue;
+      const c = u + nu * v;
+      top[c] = w;
+      let steps = 0;
+      let q = w + sign;
+      for (; q >= 0 && q < dims[axis]; q += sign) {
+        const idx = at(gu, gv, q);
+        if (data[idx]) steps++;
+        else break;
+      }
+      // Stopped on another sealed void, or never met any wall: not a place.
+      if (steps === 0 || (q >= 0 && q < dims[axis] && trapped[at(gu, gv, q)])) continue;
+      wall[c] = steps;
+      for (let n = 0; n < clearNeed && q >= 0 && q < dims[axis]; n++, q += sign) {
+        if (data[at(gu, gv, q)]) {
+          blocked[c] = 1;
+          break;
+        }
+      }
+    }
+  }
+  const radius = Math.max(1, Math.ceil((diameterMm / 2 + marginMm) / h));
+  /** How many multiples of the patch radius stay flat around a column. */
+  const room = (u: number, v: number): number => {
+    const c = u + nu * v;
+    const exit = top[c] + sign * wall[c];
+    let rings = 0;
+    for (let ring = 1; ring <= 3; ring++) {
+      const r = radius * ring;
+      const inner = radius * (ring - 1);
+      for (let dv = -r; dv <= r; dv++) {
+        for (let du = -r; du <= r; du++) {
+          const d2 = du * du + dv * dv;
+          if (d2 > r * r || d2 <= inner * inner - 1) continue;
+          const uu = u + du, vv = v + dv;
+          if (uu < 0 || vv < 0 || uu >= nu || vv >= nv) return rings;
+          const cc = uu + nu * vv;
+          if (wall[cc] < 0) return rings;
+          if (Math.abs(top[cc] - top[c]) > 2) return rings;
+          if (Math.abs(top[cc] + sign * wall[cc] - exit) > 2) return rings;
+        }
+      }
+      rings = ring;
+    }
+    return rings;
+  };
+  const out: DrainCandidate[] = [];
+  for (let v = 0; v < nv; v++) {
+    for (let u = 0; u < nu; u++) {
+      const c = u + nu * v;
+      if (wall[c] < 0) continue;
+      const rings = room(u, v);
+      if (rings === 0) continue;
+      const pos = [0, 0, 0];
+      pos[ua] = lo[ua] + u; pos[va] = lo[va] + v; pos[axis] = top[c];
+      const centre = [cavity.centroid.x, cavity.centroid.y, cavity.centroid.z];
+      const org = [origin.x, origin.y, origin.z];
+      const off = Math.hypot(
+        org[ua] + (pos[ua] + 0.5) * h - centre[ua],
+        org[va] + (pos[va] + 0.5) * h - centre[va]
+      );
+      out.push({
+        side,
+        i: pos[0],
+        j: pos[1],
+        k: pos[2],
+        wall: wall[c],
+        score: rings * radius * h - wall[c] * h * 1.5 - off * 0.1 - (blocked[c] ? 1000 : 0),
+      });
+    }
+  }
+  return out;
+}
+
 /**
  * Plan one drain hole per requested side for every cavity that cannot
- * empty: from the cavity's extreme point on that side, straight out through
- * the wall. Down lets powder leave by gravity; a second hole on the opposite
+ * empty. Down lets powder leave by gravity; a second hole on the opposite
  * side lets air in and gives blasting a through path.
+ *
+ * A side is only used where a sound place exists on it (see
+ * `drainCandidates`), and never through a wall much thicker than the
+ * cavity's thinnest: a long bore through a solid region removes material
+ * the part was designed to have. When no requested side has a sound place
+ * the best one on any side is used instead, and the plan says so.
  *
  * @param minPassageMm 0 plans for sealed cavities only; a positive value
  *   also treats cavities behind a narrower opening as needing a hole.
  */
-export function planDrainHoles(
+export function planDrainHolesDetailed(
   grid: VoxelGrid,
   sides: DrainSide[],
-  diameterMm: number,
+  requestedMm: number,
   minPassageMm = 0
-): DrainHole[] {
+): DrainPlan {
   const report = findTrappedCavities(grid, minPassageMm);
-  const { nx, ny, nz, voxelMm: h, origin, data } = grid;
+  const { voxelMm: h, origin } = grid;
   const holes: DrainHole[] = [];
+  const notesHe: string[] = [];
   const minVoxels = minPassageMm > 0 ? Math.max(30, 50 / h ** 3) : 8;
+  const label = (id: DrainSide): string => DRAIN_SIDES.find((d) => d.id === id)?.labelHe ?? id;
+  const toHole = (c: DrainCandidate, diameterMm: number): DrainHole => {
+    const dir = (DRAIN_SIDES.find((d) => d.id === c.side) as (typeof DRAIN_SIDES)[number]).direction;
+    const start = { x: origin.x + (c.i + 0.5) * h, y: origin.y + (c.j + 0.5) * h, z: origin.z + (c.k + 0.5) * h };
+    return {
+      fromMm: { x: start.x - dir.x * diameterMm, y: start.y - dir.y * diameterMm, z: start.z - dir.z * diameterMm },
+      direction: dir,
+      lengthMm: c.wall * h + diameterMm * 2,
+      diameterMm,
+      side: c.side,
+    };
+  };
   for (const cavity of report.cavities) {
     if (cavity.voxelCount < minVoxels) continue;
-    for (const sideId of sides) {
-      const dir = DRAIN_SIDES.find((d) => d.id === sideId)?.direction;
-      if (!dir) continue;
-      // Extreme cavity voxel along the drilling direction, nearest the
-      // cavity's centroid in the other two axes.
-      let best = -1;
-      let bestScore = -Infinity;
-      for (let k = cavity.min.k; k <= cavity.max.k; k++) {
-        for (let j = cavity.min.j; j <= cavity.max.j; j++) {
-          for (let i = cavity.min.i; i <= cavity.max.i; i++) {
-            const idx = gridIndex(grid, i, j, k);
-            if (!report.trappedMask[idx]) continue;
-            const x = origin.x + (i + 0.5) * h, y = origin.y + (j + 0.5) * h, z = origin.z + (k + 0.5) * h;
-            const along = x * dir.x + y * dir.y + z * dir.z;
-            const off = Math.hypot(
-              (x - cavity.centroid.x) * (1 - Math.abs(dir.x)),
-              (y - cavity.centroid.y) * (1 - Math.abs(dir.y)),
-              (z - cavity.centroid.z) * (1 - Math.abs(dir.z))
-            );
-            const score = along * 1000 - off;
-            if (score > bestScore) {
-              bestScore = score;
-              best = idx;
-            }
-          }
+    // A margin of wall around the hole; a cavity too small for the asked
+    // diameter gets a smaller hole rather than one that eats its walls.
+    let bySide = new Map<DrainSide, DrainCandidate[]>();
+    let holeMm = requestedMm;
+    search: for (const d of [requestedMm, 3, 2].filter((v, i) => i === 0 || v < requestedMm)) {
+      for (const marginMm of [Math.max(1, h), 0]) {
+        bySide = new Map(DRAIN_SIDES.map((s) => [s.id, drainCandidates(grid, report.trappedMask, cavity, s.id, d, marginMm)]));
+        if ([...bySide.values()].some((list) => list.length > 0)) {
+          holeMm = d;
+          break search;
         }
       }
-      if (best < 0) continue;
-      let i = best % nx;
-      let j = Math.floor(best / nx) % ny;
-      let k = Math.floor(best / (nx * ny));
-      const start = { x: origin.x + (i + 0.5) * h, y: origin.y + (j + 0.5) * h, z: origin.z + (k + 0.5) * h };
-      // Walk out through the wall until open air.
-      let steps = 0;
-      let exited = false;
-      while (!exited) {
-        i += dir.x; j += dir.y; k += dir.z;
-        steps++;
-        // Leaving the grid, or reaching an empty voxel that is not part of a
-        // trapped void, both mean open air.
-        if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) exited = true;
-        else {
-          const idx = gridIndex(grid, i, j, k);
-          exited = !data[idx] && !report.trappedMask[idx];
-        }
+    }
+    if (holeMm < requestedMm) notesHe.push(`חלל קטן קיבל חור של ${holeMm} מ״מ במקום ${requestedMm} מ״מ, כי חור גדול יותר היה פוגע בדפנות שלו.`);
+    let thinnest = Infinity;
+    for (const list of bySide.values()) for (const c of list) thinnest = Math.min(thinnest, c.wall);
+    const wallLimit = Math.max(thinnest * 2.5, thinnest + Math.ceil(2 / h));
+    const best = (side: DrainSide): DrainCandidate | null => {
+      let pick: DrainCandidate | null = null;
+      for (const c of bySide.get(side) ?? []) {
+        if (c.wall > wallLimit || c.score < -500) continue;
+        if (!pick || c.score > pick.score) pick = c;
       }
-      holes.push({
-        fromMm: { x: start.x - dir.x * diameterMm, y: start.y - dir.y * diameterMm, z: start.z - dir.z * diameterMm },
-        direction: dir,
-        lengthMm: steps * h + diameterMm * 2,
-        diameterMm,
-        side: sideId,
-      });
+      return pick;
+    };
+    let placed = 0;
+    const refused: DrainSide[] = [];
+    for (const side of sides) {
+      const pick = best(side);
+      if (pick) {
+        holes.push(toHole(pick, holeMm));
+        placed++;
+      } else refused.push(side);
+    }
+    if (placed === 0 && sides.length > 0) {
+      // Nothing sound on the requested sides: the best place anywhere beats
+      // a sealed cavity.
+      let pick: DrainCandidate | null = null;
+      for (const d of DRAIN_SIDES) {
+        const c = best(d.id);
+        if (c && (!pick || c.score > pick.score)) pick = c;
+      }
+      if (pick) {
+        holes.push(toHole(pick, holeMm));
+        notesHe.push(`בצדדים שנבחרו אין מקום בטוח לחור (הדופן שם עבה, עקומה או קרובה לקצה), ולכן הוצע חור ${label(pick.side)}. אפשר להחליף אותו בחור ידני.`);
+      } else {
+        notesHe.push("לא נמצא מקום בטוח לחור אוטומטי בחלל הזה. הוסיפו חור ידנית בלחיצה על החלק.");
+      }
+    } else if (refused.length > 0) {
+      notesHe.push(`לא הוצע חור ${refused.map(label).join(" ו")}: אין שם משטח ישר ודק מספיק, וקידוח היה פוגע בחלק.`);
     }
   }
-  return holes;
+  // The same remark about several cavities is said once, with a count.
+  const counts = new Map<string, number>();
+  for (const n of notesHe) counts.set(n, (counts.get(n) ?? 0) + 1);
+  return { holes, notesHe: [...counts].map(([text, n]) => (n > 1 ? `${text} (${n} חללים)` : text)) };
+}
+
+export function planDrainHoles(grid: VoxelGrid, sides: DrainSide[], diameterMm: number, minPassageMm = 0): DrainHole[] {
+  return planDrainHolesDetailed(grid, sides, diameterMm, minPassageMm).holes;
 }
 
 /**

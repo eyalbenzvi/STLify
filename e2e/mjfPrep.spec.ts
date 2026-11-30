@@ -275,3 +275,34 @@ test("a reload brings back the part and the work done on it", async ({ page }) =
   await expect(page.getByTestId("prep-dims")).toContainText("127.0");
   assertQuiet();
 });
+
+test("every finding proposes a fix, and thin walls are thickened by the minimum needed", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openPrep(page);
+  await page.getByTestId("prep-file-input").setInputFiles(sample("trimesh_featuretype.stl"));
+  await page.getByTestId("prep-unit-accept").click();
+  await expect(page.getByTestId("prep-readiness")).toBeVisible({ timeout: 90_000 });
+
+  // No finding is left without a proposal: a button, or a line saying what to do.
+  const findings = page.getByTestId("prep-findings").locator("li");
+  const count = await findings.count();
+  expect(count).toBeGreaterThan(0);
+  for (let i = 0; i < count; i++) {
+    const item = findings.nth(i);
+    const proposals = (await item.locator('[data-testid^="prep-fix-"]').count()) + (await item.locator('[data-testid^="prep-hint-"]').count());
+    expect(proposals, await item.innerText()).toBeGreaterThan(0);
+  }
+
+  // The thin wall: the proposal names the minimum, and applying it removes the finding.
+  await expect(page.getByTestId("prep-hint-thinWall")).toContainText("העיבוי המינימלי הנחוץ");
+  const before = await grams(page);
+  await page.getByTestId("prep-fix-thinWall").click();
+  await expect(page.getByTestId("prep-message-ok")).toContainText("הדפנות הדקות עובו", { timeout: 120_000 });
+  await expect(page.getByTestId("prep-finding-thinWall")).toHaveCount(0);
+  // Only the thin regions grew: a little heavier, the same outline.
+  const after = await grams(page);
+  expect(after).toBeGreaterThan(before);
+  expect(after).toBeLessThan(before * 1.03);
+  await expect(page.getByTestId("prep-dims")).toContainText("127.0");
+  assertQuiet();
+});

@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { getGeometryKernel, liveSolidCount } from "@/lib/geometry/kernel";
 import { findTrappedCavities } from "@/lib/voxel/cavities";
 import { voxelizeMesh } from "@/lib/voxel/voxelize";
-import { boxMesh } from "@/lib/testing/meshFixtures";
+import type { MeshData } from "@/lib/geometry/meshData";
+import { boxMesh, mergeMeshes } from "@/lib/testing/meshFixtures";
 import { buildCost, buildQuantities, partShare, standalonePartEstimate } from "../cost";
 import { MeshBvh } from "@/lib/geometry/bvh";
-import { LightenError, drillDrainHoles, lightenPart, manualDrainHole, planDrainHoles, solveShellForVolume } from "../lighten";
+import { LightenError, drillDrainHoles, lightenPart, manualDrainHole, planDrainHoles, planDrainHolesDetailed, solveShellForVolume } from "../lighten";
 import { massProperties } from "../massProperties";
 import { EMPTY_COST_RATES, getMjfMachine, getMjfMaterial } from "../profiles";
 
@@ -192,5 +193,61 @@ describe("hollowing next to features thinner than a voxel", () => {
     const sealed = findTrappedCavities(grid).cavities.filter((c) => c.voxelCount >= 8);
     expect(sealed).toHaveLength(1);
     expect(out.savedFraction).toBeGreaterThan(0.3);
+  });
+});
+
+describe("where automatic drain holes go", () => {
+  /** A hollow box whose cavity sits under one half of a much taller block. */
+  function steppedHollow(): MeshData {
+    // Outer: 40×40×10 slab with a 20×40×30 tower on its right half.
+    // Cavity: 34×34×4 inside the slab (3 mm walls below and at the sides).
+    const tower = boxMesh(20, 40, 30);
+    for (let i = 0; i < tower.positions.length; i += 3) {
+      tower.positions[i] += 20;
+      tower.positions[i + 2] += 10;
+    }
+    const cavity = boxMesh(34, 34, 4);
+    for (let i = 0; i < cavity.positions.length; i += 3) {
+      cavity.positions[i] += 3;
+      cavity.positions[i + 1] += 3;
+      cavity.positions[i + 2] += 3;
+    }
+    // Inward winding makes it a void.
+    for (let t = 0; t < cavity.indices.length; t += 3) {
+      const tmp = cavity.indices[t + 1];
+      cavity.indices[t + 1] = cavity.indices[t + 2];
+      cavity.indices[t + 2] = tmp;
+    }
+    return mergeMeshes([boxMesh(40, 40, 10), tower, cavity]);
+  }
+
+  it("drills the thin ceiling, not up through the solid tower", () => {
+    const { grid } = voxelizeMesh(steppedHollow(), 1, { padVoxels: 2 });
+    const plan = planDrainHolesDetailed(grid, ["z+"], 4);
+    expect(plan.holes).toHaveLength(1);
+    const hole = plan.holes[0];
+    // Under the open half of the slab (x < 20), away from the step.
+    expect(hole.fromMm.x).toBeLessThan(16);
+    expect(hole.fromMm.x).toBeGreaterThan(6);
+    // 3 mm of wall, not 33.
+    expect(hole.lengthMm).toBeLessThan(4 * 2 + 6);
+  });
+
+  it("keeps the hole away from the cavity's side walls", () => {
+    const { grid } = voxelizeMesh(steppedHollow(), 1, { padVoxels: 2 });
+    const hole = planDrainHolesDetailed(grid, ["z-"], 4).holes[0];
+    for (const v of [hole.fromMm.x, hole.fromMm.y]) {
+      expect(v).toBeGreaterThan(3 + 4);
+      expect(v).toBeLessThan(37 - 4);
+    }
+  });
+
+  it("refuses a side with no sound place and says so", () => {
+    // From the right (+X) the cavity is 4 mm tall: a 4 mm hole plus margin
+    // does not fit, but the planner still finds the cavity a hole elsewhere.
+    const { grid } = voxelizeMesh(steppedHollow(), 1, { padVoxels: 2 });
+    const plan = planDrainHolesDetailed(grid, ["x+"], 6);
+    expect(plan.notesHe.length).toBeGreaterThan(0);
+    expect(plan.holes.every((h) => h.side !== "x+")).toBe(true);
   });
 });
