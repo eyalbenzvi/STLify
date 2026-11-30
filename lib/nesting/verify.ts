@@ -28,11 +28,26 @@ const MAX_SAMPLES = 30_000;
 export function surfaceSamples(mesh: MeshData, stepMm: number): Float32Array {
   const p = mesh.positions;
   const idx = mesh.indices;
+  const vertexCount = p.length / 3;
+  // A dense mesh has more vertices than the budget on its own: thin them.
+  // Its triangles are then far smaller than the spacing, so nothing is lost.
+  if (vertexCount >= MAX_SAMPLES) {
+    const stride = Math.ceil(vertexCount / MAX_SAMPLES);
+    const out = new Float32Array(Math.ceil(vertexCount / stride) * 3);
+    for (let v = 0, o = 0; v < vertexCount; v += stride, o += 3) {
+      out[o] = p[v * 3];
+      out[o + 1] = p[v * 3 + 1];
+      out[o + 2] = p[v * 3 + 2];
+    }
+    return out;
+  }
   let step = Math.max(0.25, stepMm);
-  for (;;) {
-    const out: number[] = [];
-    for (let i = 0; i < p.length; i++) out.push(p[i]);
-    for (let t = 0; t < idx.length && out.length / 3 <= MAX_SAMPLES; t += 3) {
+  // Coarsen the in-triangle sampling until the total fits the budget. The
+  // vertices alone always fit (checked above), so this terminates.
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const out: number[] = Array.from(p);
+    let over = false;
+    for (let t = 0; t < idx.length && !over; t += 3) {
       const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3;
       const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
       const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
@@ -50,10 +65,12 @@ export function surfaceSamples(mesh: MeshData, stepMm: number): Float32Array {
           out.push(p[a] + ux * fu + vx * fv, p[a + 1] + uy * fu + vy * fv, p[a + 2] + uz * fu + vz * fv);
         }
       }
+      over = out.length / 3 > MAX_SAMPLES;
     }
-    if (out.length / 3 <= MAX_SAMPLES) return Float32Array.from(out);
+    if (!over) return Float32Array.from(out);
     step *= 1.6;
   }
+  return Float32Array.from(p);
 }
 
 export function makeVerifyShape(mesh: MeshData, sampleStepMm: number): VerifyShape {

@@ -120,3 +120,29 @@ test("rejects a file that is not an STL with a Hebrew explanation", async ({ pag
   await expect(page.getByTestId("nest-row")).toHaveCount(0);
   assertQuiet();
 });
+
+test("packs tiny parts into sinter cages and counts the parts, not the cages", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openNest(page);
+  // An 11 mm part (small enough to cage) and a 127 mm one (not).
+  await page.getByTestId("nest-file-input").setInputFiles([sample("trimesh_busted_broken_mesh.stl"), sample("trimesh_featuretype.stl")]);
+  await expect(page.getByTestId("nest-row")).toHaveCount(2);
+  const rows = page.getByTestId("nest-row");
+  await rows.nth(0).getByTestId("nest-row-qty").fill("24");
+  await rows.nth(1).getByTestId("nest-row-qty").fill("2");
+  await page.getByTestId("nest-to-settings").click();
+  await page.getByTestId("nest-budget").fill("0");
+  await page.getByText("הגדרות מתקדמות").click();
+  await page.getByTestId("nest-cages").check();
+  await page.getByTestId("nest-start").click();
+  await expect(page.getByTestId("nest-summary")).toContainText("שובצו 26 מתוך 26", { timeout: 180_000 });
+  await expect(page.getByTestId("nest-note-info")).toContainText("כלובים");
+  // Far fewer placed objects than parts: the small ones travel inside cages.
+  const objects = Number(await page.getByTestId("kpi-parts").innerText());
+  expect(objects).toBeLessThan(26);
+  expect(objects).toBeGreaterThanOrEqual(3);
+  await expect(page.getByTestId("kpi-violations")).toHaveText("0");
+  await page.getByTestId("step-parts").click();
+  await page.getByTestId("nest-clear").click();
+  assertQuiet();
+});

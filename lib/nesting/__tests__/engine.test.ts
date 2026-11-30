@@ -6,6 +6,7 @@ import { nestBuilds } from "../engine";
 import { ORIENTATIONS, allowedOrientations, rotateMesh } from "../orientations";
 import { buildPartMask } from "../partMask";
 import type { BuildResult, NestPart, Placement } from "../types";
+import { surfaceSamples } from "../verify";
 
 const machine = getMjfMachine("hpJetFusion5620");
 const settings = (patch: Partial<MjfNestSettings> = {}): MjfNestSettings => ({
@@ -98,6 +99,27 @@ describe("part mask and container", () => {
     expect(c.collides(mask.body, 47, 5, 5)).toBe(false);
     expect(c.collides(mask.body, 27, 5, 5)).toBe(false);
     expect(c.collides(mask.body, 37, 15, 5)).toBe(false);
+  });
+});
+
+describe("surfaceSamples", () => {
+  it("terminates and stays in budget on a mesh denser than the budget", () => {
+    // 40,000 loose vertices: more than the sample budget before any
+    // triangle is subdivided. This used to loop forever.
+    const n = 40_000;
+    const positions = new Float32Array(n * 3);
+    for (let i = 0; i < positions.length; i++) positions[i] = (i * 7919) % 97;
+    const indices = new Uint32Array(n - (n % 3));
+    for (let i = 0; i < indices.length; i++) indices[i] = i;
+    const samples = surfaceSamples({ positions, indices }, 2.5);
+    expect(samples.length / 3).toBeLessThanOrEqual(30_000);
+    expect(samples.length).toBeGreaterThan(0);
+  });
+
+  it("subdivides large triangles of a coarse mesh", () => {
+    const samples = surfaceSamples(boxMesh(100, 100, 100), 5);
+    expect(samples.length / 3).toBeGreaterThan(1000);
+    expect(samples.length / 3).toBeLessThanOrEqual(30_000);
   });
 });
 

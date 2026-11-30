@@ -568,6 +568,7 @@ export async function nestBuilds(
     const rng = makeRng(settings.seed + builds.length * 7919);
     let best: PassResult | null = null;
     let pass = 0;
+    let stale = 0;
     for (;;) {
       const order = baseOrder(pool, pass === 0 ? null : rng);
       const labelled: NestHooks = {
@@ -581,7 +582,9 @@ export async function nestBuilds(
       const result = await runPass(order, frame, settings, cache, labelled);
       iterations++;
       pass++;
-      if (better(result, best)) {
+      if (!better(result, best)) stale++;
+      else {
+        stale = 0;
         best = result;
         if (hooks.onSnapshot) {
           const preview = toBuild(builds.length, result.placed, frame, machine, settings, cache);
@@ -591,6 +594,8 @@ export async function nestBuilds(
       if (hooks.shouldStop?.()) break;
       if (options.maxIterations !== undefined && pass >= options.maxIterations) break;
       if (now() - buildStart >= budgetPerBuildMs) break;
+      // A search that has stopped finding anything is not worth the budget.
+      if (stale >= 25) break;
       // Nothing left over means a different order cannot place more.
       if (best && best.placed.length === pool.length && best.topVoxel <= 1) break;
     }

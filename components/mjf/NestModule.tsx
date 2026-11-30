@@ -596,7 +596,7 @@ export function NestModule() {
         ) : (
           <Notice tone={result.placed === result.requested ? "ok" : "warn"} testId="nest-summary">
             שובצו {result.placed} מתוך {result.requested} עותקים ב-{result.builds.length} עוגות
-            ({(result.elapsedMs / 1000).toFixed(0)} שניות, {result.iterations} מעברי חיפוש).
+            ({(result.elapsedMs / 1000).toFixed(0)} שניות).
           </Notice>
         )}
         {messages.map((m, i) => (

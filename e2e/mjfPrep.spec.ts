@@ -19,6 +19,28 @@ async function openPrep(page: Page): Promise<void> {
   await expect(page.getByTestId("prep-file-input")).toBeAttached();
 }
 
+/** Count viewer pixels matching a colour test — proves an overlay is DRAWN. */
+async function countPixels(page: Page, kind: "orange" | "blue"): Promise<number> {
+  return page.evaluate(async (which) => {
+    const canvas = document.querySelector("canvas") as HTMLCanvasElement;
+    const image = new Image();
+    image.src = canvas.toDataURL("image/png");
+    await image.decode();
+    const c = document.createElement("canvas");
+    c.width = image.width;
+    c.height = image.height;
+    const ctx = c.getContext("2d") as CanvasRenderingContext2D;
+    ctx.drawImage(image, 0, 0);
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      if (which === "orange" ? r > 170 && g > 50 && g < 190 && b < 90 : b > 130 && r < 110 && b > r + 60) n++;
+    }
+    return n;
+  }, kind);
+}
+
 const grams = async (page: Page): Promise<number> =>
   Number((await page.getByTestId("kpi-weight").innerText()).replace(/[^\d.]/g, ""));
 
@@ -37,6 +59,9 @@ test("asks about units, checks, lightens, drains, analyses and exports", async (
   await expect(page.getByTestId("prep-finding-thickSection")).toBeVisible();
   await page.getByTestId("prep-show-thickSection").click();
   await expect(page.getByTestId("prep-legend")).toContainText("עבה");
+  // The legend alone proves nothing: the thick faces must actually be orange.
+  await expect.poll(() => countPixels(page, "orange"), { timeout: 15_000 }).toBeGreaterThan(2000);
+  await expect(page.getByTestId("prep-orientation")).toContainText("כיוון הדפסה מומלץ");
   const before = await grams(page);
   expect(before).toBeGreaterThan(50);
 
@@ -69,6 +94,7 @@ test("asks about units, checks, lightens, drains, analyses and exports", async (
   const factor = Number(await page.getByTestId("prep-safety-factor").innerText());
   expect(factor).toBeGreaterThan(0);
   await expect(page.getByTestId("prep-legend")).toContainText("עמוס");
+  await expect.poll(() => countPixels(page, "blue"), { timeout: 15_000 }).toBeGreaterThan(2000);
 
   // Export: a binary STL of the lightened part.
   await page.getByTestId("step-export").click();

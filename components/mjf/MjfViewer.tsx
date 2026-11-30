@@ -113,7 +113,10 @@ function SinglePart({ part, plane }: { part: NonNullable<MjfViewerProps["part"]>
   const hasColors = !!geometry.getAttribute("color");
   return (
     <mesh geometry={geometry}>
+      {/* Keyed on purpose: switching vertex colours on needs a new shader
+          program, which three.js only builds for a new material. */}
       <meshStandardMaterial
+        key={hasColors ? "overlay" : "plain"}
         color={hasColors ? "#ffffff" : "#94a3b8"}
         vertexColors={hasColors}
         roughness={0.7}
