@@ -146,6 +146,8 @@ import { ModifierEditDialog } from "@/components/dialogs/ModifierEditDialog";
 import { RecoveryDialog } from "@/components/dialogs/RecoveryDialog";
 import { BaseModeSwitchDialog, OrientationDialog } from "@/components/dialogs/MiscDialogs";
 
+const SESSION_NOTICE_KEY = "printcraft.sessionNoticeDismissed";
+
 // react-three-fiber requires the browser; skip server rendering entirely.
 const SceneView = dynamic(
   () => import("@/components/viewer/SceneView").then((m) => m.SceneView),
@@ -705,6 +707,91 @@ function EditorInner() {
     setImagePending,
   });
 
+  // One routing table for files, whichever way they arrive: a header
+  // button or a drop anywhere on the window.
+  const routeMeshFile = (file: File): void =>
+    void (isEDrawingsFileName(file.name) ? edrawingsImport.start(file) : handleMeshFile(file));
+  const routeSvgFile = (file: File): void =>
+    void file.text().then((text) => setSvgPending({ text, fileName: file.name }));
+  const routeDroppedFile = (file: File): void => {
+    const name = file.name.toLowerCase();
+    if (name.endsWith(DESIGN_FILE_EXTENSION) || name.endsWith(".json")) void handleDesignFile(file);
+    else if (/\.(stl|3mf|obj|easm|eprt|edrw)$/.test(name)) routeMeshFile(file);
+    else if (name.endsWith(".svg")) routeSvgFile(file);
+    else if (file.type.startsWith("image/") || /\.(png|jpe?g|webp|bmp|gif)$/.test(name)) handleImageFile(file);
+    else {
+      setMessage({
+        titleHe: "סוג קובץ לא נתמך",
+        bodyHe: `אי אפשר לפתוח את ״${file.name}״. נתמכים: STL, 3MF, OBJ, eDrawings, SVG, תמונות וקובצי עיצוב (${DESIGN_FILE_EXTENSION}).`,
+        kind: "error",
+      });
+    }
+  };
+  // The window listeners are attached once; they reach the current router
+  // through a ref so they never act on a stale document.
+  const dropRouterRef = useRef(routeDroppedFile);
+  useEffect(() => {
+    dropRouterRef.current = routeDroppedFile;
+  });
+  const [dropActive, setDropActive] = useState(false);
+  useEffect(() => {
+    let depth = 0;
+    const hasFiles = (e: DragEvent): boolean => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
+    const onEnter = (e: DragEvent): void => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth++;
+      setDropActive(true);
+    };
+    const onOver = (e: DragEvent): void => {
+      // preventDefault here is what makes the window a legal drop target.
+      if (hasFiles(e)) e.preventDefault();
+    };
+    const onLeave = (e: DragEvent): void => {
+      if (!hasFiles(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setDropActive(false);
+    };
+    const onDrop = (e: DragEvent): void => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      setDropActive(false);
+      const file = e.dataTransfer?.files?.[0];
+      if (file) dropRouterRef.current(file);
+    };
+    window.addEventListener("dragenter", onEnter);
+    window.addEventListener("dragover", onOver);
+    window.addEventListener("dragleave", onLeave);
+    window.addEventListener("drop", onDrop);
+    return () => {
+      window.removeEventListener("dragenter", onEnter);
+      window.removeEventListener("dragover", onOver);
+      window.removeEventListener("dragleave", onLeave);
+      window.removeEventListener("drop", onDrop);
+    };
+  }, []);
+
+  // The session notice can be dismissed for good on this device.
+  const [sessionNoticeDismissed, setSessionNoticeDismissed] = useState(false);
+  useEffect(() => {
+    try {
+      // Device-local preference, readable only after mount.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      if (window.localStorage.getItem(SESSION_NOTICE_KEY) === "1") setSessionNoticeDismissed(true);
+    } catch {
+      // Storage blocked: the notice simply stays.
+    }
+  }, []);
+  const dismissSessionNotice = (): void => {
+    setSessionNoticeDismissed(true);
+    try {
+      window.localStorage.setItem(SESSION_NOTICE_KEY, "1");
+    } catch {
+      // Dismissed for this visit only.
+    }
+  };
+
 
   // ---- export ---------------------------------------------------------------
 
@@ -869,14 +956,8 @@ function EditorInner() {
         onRedo={() => dispatch({ type: "history/redo" })}
         onApplyTemplate={(template) => applyDocument(template, "טעינת תבנית")}
         onRequestBaseMode={setModeSwitchTarget}
-        onMeshFile={(file) =>
-          void (isEDrawingsFileName(file.name)
-            ? edrawingsImport.start(file)
-            : handleMeshFile(file))
-        }
-        onSvgFile={(file) =>
-          void file.text().then((text) => setSvgPending({ text, fileName: file.name }))
-        }
+        onMeshFile={routeMeshFile}
+        onSvgFile={routeSvgFile}
         onImageFile={handleImageFile}
         onDesignFile={(file) => void handleDesignFile(file)}
         onOpenLibrary={() => dialogs.open("library")}
@@ -885,11 +966,45 @@ function EditorInner() {
         onOpenExport={() => dialogs.open("export")}
       />
 
-      {/* Session-only notice */}
-      <div className="border-b border-amber-100 bg-amber-50 px-4 py-1 text-center text-xs text-amber-800">
-        העיצוב נשמר זמנית בדפדפן בלבד. רענון הדף או סגירתו עלולים למחוק שינויים. כדי
-        לשמור להמשך עבודה, הורד קובץ עיצוב.
-      </div>
+      {/* Session notice. It used to claim a refresh may delete changes,
+          which undersold the recovery slot: the design IS written to this
+          browser a few seconds after each edit and offered back on the next
+          visit. What it is not is a saved file — one slot, this device only,
+          switchable off — so the advice to download a design file stands. */}
+      {!sessionNoticeDismissed && (
+        <div
+          data-testid="session-notice"
+          className="flex items-center justify-center gap-3 border-b border-amber-100 bg-amber-50 px-4 py-1 text-xs text-amber-800"
+        >
+          <span>
+            העיצוב נשמר אוטומטית לשחזור בדפדפן הזה בלבד (עותק אחד, כמה שניות אחרי כל שינוי). זה אינו
+            גיבוי: כדי לשמור להמשך עבודה או להעביר למחשב אחר, ייצאו קובץ עיצוב.
+          </span>
+          <button
+            type="button"
+            aria-label="סגירת ההודעה"
+            title="הבנתי, אל תציג שוב"
+            className="rounded px-1.5 py-0.5 text-amber-700 hover:bg-amber-100"
+            onClick={dismissSessionNotice}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Whole-window drop target: without it, a file dropped anywhere but
+          a picker button makes the browser navigate away from the design. */}
+      {dropActive && (
+        <div
+          data-testid="editor-drop-overlay"
+          className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-blue-600/15"
+        >
+          <div className="rounded-xl border-2 border-dashed border-blue-500 bg-white/95 px-10 py-8 text-center shadow-lg">
+            <p className="text-lg font-bold text-blue-700">שחררו כאן</p>
+            <p className="mt-1 text-sm text-slate-500">מודל (STL, 3MF, OBJ, eDrawings), SVG, תמונה או קובץ עיצוב</p>
+          </div>
+        </div>
+      )}
 
       <main className="flex min-h-0 flex-1 flex-col-reverse lg:flex-row">
         {/* Panels (start side = right in RTL). Below lg the panel column is
@@ -1037,7 +1152,7 @@ function EditorInner() {
             </Section>
           )}
 
-          <Section title="כיול מדפסת">
+          <Section title="כיול מדפסת" defaultCollapsed>
             <CalibrationPanel
               calibration={doc.calibration}
               onChange={handleCalibrationChange}
@@ -1200,6 +1315,19 @@ function EditorInner() {
             onRemoveMeasurement={(id) => dispatch({ type: "ui/removeMeasurement", id })}
           />
           </ErrorBoundary>
+          {doc.layers.length === 0 && (
+            <div
+              data-testid="editor-empty-state"
+              className="pointer-events-none absolute inset-0 flex items-center justify-center p-6"
+            >
+              <div className="max-w-sm rounded-lg bg-white/90 p-5 text-center shadow-sm">
+                <p className="text-base font-bold text-slate-700">העיצוב ריק</p>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-500">
+                  בחרו תבנית מהרשימה שלמעלה, הוסיפו טקסט או צורה מהלוח שבצד, או ייבאו קובץ קיים.
+                </p>
+              </div>
+            </div>
+          )}
           {totalDims && (
             <div
               // Stable hook for the UI regression suite: this readout is
@@ -1344,6 +1472,7 @@ function EditorInner() {
         parts={build.parts}
         issues={[...(build.buildResult?.issues ?? []), ...modelIssues]}
         buildOk={build.status === "ok"}
+        building={build.status === "building"}
         onExport={handleExport}
         onClose={dialogs.close}
       />

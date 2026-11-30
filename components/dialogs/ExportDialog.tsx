@@ -12,6 +12,9 @@ import type { DesignDocument, ModelIssue } from "@/types/design";
 import type { BuiltPart } from "@/hooks/useDocumentBuilder";
 import { getPrintabilityProfile } from "@/types/profiles";
 import { unionBounds } from "@/lib/geometry/bounds";
+import { PRODUCT_TEMPLATES } from "@/lib/geometry/documentTemplates";
+import { mergePartsToMesh } from "@/lib/export/exportDocument";
+import { PREP_HANDOFF_KEY, storeSet } from "@/lib/parts/poolStore";
 import { Modal, ModalButton } from "@/components/ui/Modal";
 
 export type ExportKind = "stl" | "zip" | "threemf" | "design";
@@ -22,6 +25,8 @@ export interface ExportDialogProps {
   parts: BuiltPart[];
   issues: ModelIssue[];
   buildOk: boolean;
+  /** The model is being rebuilt right now (export is blocked until it is). */
+  building?: boolean;
   onExport: (kind: ExportKind, fileName: string) => void;
   onClose: () => void;
 }
@@ -32,12 +37,37 @@ export function ExportDialog({
   parts,
   issues,
   buildOk,
+  building = false,
   onExport,
   onClose,
 }: ExportDialogProps) {
   const [kind, setKind] = useState<ExportKind>("stl");
-  const [fileName, setFileName] = useState("my-design");
-  const [acknowledged, setAcknowledged] = useState(false);
+  // What the user typed, or null to follow the suggested name. "my-design"
+  // for every file meant every download overwrote the last one's name.
+  const [typedName, setTypedName] = useState<string | null>(null);
+  const [today] = useState(() => {
+    const d = new Date();
+    const two = (n: number): string => String(n).padStart(2, "0");
+    return `${two(d.getFullYear() % 100)}${two(d.getMonth() + 1)}${two(d.getDate())}`;
+  });
+  const suggestedName = useMemo(() => {
+    const template = PRODUCT_TEMPLATES.find((t) => t.id === document.templateId);
+    const raw = (template?.id ?? document.layers[0]?.name ?? "design")
+      .trim()
+      .replace(/[\\/:*?"<>|]+/g, "")
+      .replace(/\s+/g, "-");
+    // ASCII only for the SUGGESTED name: a Hebrew default came out of the
+    // browser as a file called "download" with no extension. A name the
+    // user types is still used as typed.
+    const base = /^[\x21-\x7e]+$/.test(raw) ? raw : "design";
+    return `${base}-${today}`;
+  }, [document.templateId, document.layers, today]);
+  const fileName = typedName ?? suggestedName;
+  // The tick is remembered together with the warnings it was given for, so
+  // it cannot silently cover a different set of warnings later.
+  const [ackFor, setAckFor] = useState<string | null>(null);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
 
   const profile = getPrintabilityProfile(document.printabilityProfileId);
   const totalTriangles = parts.reduce((sum, p) => sum + p.stats.triangleCount, 0);
@@ -70,6 +100,32 @@ export function ExportDialog({
     [document.layers]
   );
 
+  const warningSignature = warningIssues.map((i) => i.titleHe).join("|");
+  const acknowledged = ackFor === warningSignature;
+  const leakyParts = parts.filter((p) => !p.stats.watertight);
+
+  /** Closing forgets the tick and the typed name: the next opening starts clean. */
+  const close = (): void => {
+    setAckFor(null);
+    setTypedName(null);
+    setHandoffError(null);
+    onClose();
+  };
+
+  /** Hand the model to MJF part preparation instead of downloading a file. */
+  const sendToMjfPrep = async (): Promise<void> => {
+    setSending(true);
+    setHandoffError(null);
+    const rawMesh = mergePartsToMesh(parts);
+    const ok = await storeSet(PREP_HANDOFF_KEY, { name: `${fileName.trim() || suggestedName}.stl`, rawMesh, unit: "mm" });
+    if (ok) {
+      window.location.href = "/mjf-prep?handoff=1";
+      return;
+    }
+    setSending(false);
+    setHandoffError("לא ניתן להעביר את המודל להכנת החלק (האחסון המקומי חסום או מלא). ייצאו קובץ STL וטענו אותו שם.");
+  };
+
   const geometryBlocked =
     kind !== "design" && (!buildOk || !allWatertight || criticalIssues.length > 0 || parts.length === 0);
   const needsAck = kind !== "design" && warningIssues.length > 0;
@@ -84,11 +140,17 @@ export function ExportDialog({
     <Modal
       title="ייצוא"
       open={open}
-      onClose={onClose}
+      onClose={close}
       wide
       footer={
         <>
-          <ModalButton onClick={onClose}>ביטול</ModalButton>
+          <ModalButton onClick={close}>ביטול</ModalButton>
+          <ModalButton
+            disabled={geometryBlocked || kind === "design" || parts.length === 0 || sending}
+            onClick={() => void sendToMjfPrep()}
+          >
+            המשך להכנת חלק MJF
+          </ModalButton>
           <ModalButton
             variant="primary"
             disabled={!canExport}
@@ -105,7 +167,7 @@ export function ExportDialog({
           dir="ltr"
           className="w-56 rounded-md border border-slate-300 px-2 py-1 text-sm"
           value={fileName}
-          onChange={(e) => setFileName(e.target.value)}
+          onChange={(e) => setTypedName(e.target.value)}
         />
       </label>
 
@@ -201,11 +263,20 @@ export function ExportDialog({
       {geometryBlocked && (
         <div className="rounded-md bg-red-50 p-2 text-xs text-red-700">
           <p className="font-bold">הייצוא חסום — יש בעיות גיאומטריה קריטיות:</p>
-          <ul className="mt-1 list-inside list-disc">
+          {/* Every reason that blocks is listed; a block with an empty list
+              is a dead end. */}
+          <ul className="mt-1 list-inside list-disc" data-testid="export-block-reasons">
+            {building && <li>המודל עדיין נבנה. נסו שוב בעוד רגע.</li>}
             {criticalIssues.slice(0, 5).map((issue, i) => (
               <li key={i}>{issue.titleHe}</li>
             ))}
-            {parts.length === 0 && <li>אין חלקים לייצוא</li>}
+            {parts.length === 0 && !building && <li>אין חלקים לייצוא</li>}
+            {leakyParts.slice(0, 5).map((p) => (
+              <li key={p.id}>החלק ״{p.nameHe}״ אינו אטום. תקנו אותו בכלי ״תיקון רשת״ או בדקו את השכבה.</li>
+            ))}
+            {!building && !buildOk && criticalIssues.length === 0 && parts.length > 0 && leakyParts.length === 0 && (
+              <li>בניית המודל נכשלה. בדקו את ההודעות בלוח ״בדיקת הדפסה״.</li>
+            )}
           </ul>
         </div>
       )}
@@ -222,11 +293,16 @@ export function ExportDialog({
             <input
               type="checkbox"
               checked={acknowledged}
-              onChange={(e) => setAcknowledged(e.target.checked)}
+              onChange={(e) => setAckFor(e.target.checked ? warningSignature : null)}
             />
             אני מבין/ה את האזהרות ומעוניין/ת לייצא בכל זאת
           </label>
         </div>
+      )}
+      {handoffError && (
+        <p role="alert" className="rounded-md bg-red-50 p-2 text-xs text-red-700">
+          {handoffError}
+        </p>
       )}
     </Modal>
   );

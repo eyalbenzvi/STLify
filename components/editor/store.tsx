@@ -31,7 +31,7 @@ import {
   replacePresent,
   undo,
 } from "@/lib/history/history";
-import { createTemplateDocument } from "@/lib/geometry/documentTemplates";
+import { emptyDocument } from "@/lib/geometry/documentTemplates";
 
 export type EditorTool =
   | "select"
@@ -334,7 +334,9 @@ const EditorContext = createContext<EditorStore | null>(null);
 
 export function EditorProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, undefined, () => ({
-    history: createHistory(createTemplateDocument("namePlate")),
+    // An empty, baseless design: the editor is a tool, not a demo. The
+    // sample name plate is one click away in the template list.
+    history: createHistory(emptyDocument()),
     ui: initialUi,
   }));
 

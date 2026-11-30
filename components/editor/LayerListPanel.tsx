@@ -184,6 +184,10 @@ export function LayerListPanel({
               </select>
               <IconButton
                 label="מחיקת השכבה"
+                // A locked layer cannot be deleted; say so instead of
+                // offering a button that silently does nothing.
+                disabled={layer.locked}
+                titleOverride={layer.locked ? "השכבה נעולה" : undefined}
                 onClick={() => onDeleteLayer(layer.id)}
                 danger
               >
@@ -203,20 +207,25 @@ function IconButton({
   children,
   disabled,
   danger,
+  titleOverride,
 }: {
   label: string;
   onClick: () => void;
   children: React.ReactNode;
   disabled?: boolean;
   danger?: boolean;
+  /** Tooltip when it must say something other than the action's name. */
+  titleOverride?: string;
 }) {
   return (
     <button
       type="button"
       aria-label={label}
-      title={label}
+      title={titleOverride ?? label}
       disabled={disabled}
-      className={`rounded px-1 py-0.5 text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-30 ${
+      // 28 px square: the 16 px targets these used to be were easy to miss
+      // and easy to hit by mistake, next to a delete button.
+      className={`flex h-7 w-7 items-center justify-center rounded text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-30 ${
         danger ? "hover:bg-red-100" : "hover:bg-slate-200"
       }`}
       onClick={onClick}

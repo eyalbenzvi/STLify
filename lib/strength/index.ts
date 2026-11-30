@@ -1,0 +1,48 @@
+/** Public API of the strength-analysis library (docs/MJF-PLAN.md §4.5). */
+
+export {
+  FeaCancelledError,
+  FeaSetupError,
+  G_CM3_TO_TONNE_MM3,
+  elementStiffness,
+  nodeLatticeDims,
+  nodeLatticeIndex,
+  scaleFeaResult,
+  solveFea,
+  type FeaOptions,
+  type FeaProblem,
+  type FeaResult,
+  type FeaVec3,
+} from "./fea";
+export {
+  BOX_SIDES,
+  BOX_SIDE_LABELS_HE,
+  GRAVITY_MM_S2,
+  SCENARIO_PRESETS,
+  ScenarioError,
+  buildBoundaryConditions,
+  describeScenarioHe,
+  dropEquivalentG,
+  getScenarioPreset,
+  gridMassTonne,
+  oppositeSide,
+  sideAxis,
+  sideOutward,
+  sideRegion,
+  solidVoxelBounds,
+  type BoxSide,
+  type RegionOptions,
+  type ScenarioBoundaryConditions,
+  type ScenarioPreset,
+  type SideRegion,
+  type StrengthScenario,
+  type StrengthScenarioKind,
+} from "./scenarios";
+export {
+  previewRegions,
+  runStrengthAnalysis,
+  type RegionPreview,
+  type StrengthOptions,
+  type StrengthReliability,
+  type StrengthResult,
+} from "./analyze";

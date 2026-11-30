@@ -31,6 +31,9 @@ export function watchForErrors(page: Page): () => void {
 /** Open the editor and wait for the initial model to finish building. */
 export async function openEditor(page: Page): Promise<void> {
   await page.goto("/", { waitUntil: "networkidle" });
+  // The editor opens on an empty design; these journeys were written against
+  // the sample name plate, so load it the way a user would.
+  await page.getByLabel("בחירת תבנית").selectOption("namePlate");
   // The readout only appears once the pipeline has produced parts.
   await expect(page.getByTestId("viewport-dimensions")).toBeVisible({ timeout: 60_000 });
 }

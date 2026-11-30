@@ -32,3 +32,6 @@ next-env.d.ts
 /coverage
 /test-results
 /playwright-report
+
+# generated download bundle of test-assets/mjf-samples (the files themselves are tracked)
+/mjf-samples.zip
