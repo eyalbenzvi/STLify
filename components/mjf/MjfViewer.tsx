@@ -128,7 +128,7 @@ function SinglePart({ part, plane }: { part: NonNullable<MjfViewerProps["part"]>
   );
 }
 
-function ChamberOutline({ size }: { size: { x: number; y: number; z: number } }) {
+function ChamberOutline({ size, floor }: { size: { x: number; y: number; z: number }; floor: boolean }) {
   const geometry = useMemo(() => {
     const box = new THREE.BoxGeometry(size.x, size.y, size.z);
     box.translate(size.x / 2, size.y / 2, size.z / 2);
@@ -142,10 +142,14 @@ function ChamberOutline({ size }: { size: { x: number; y: number; z: number } })
       <lineSegments geometry={geometry}>
         <lineBasicMaterial color="#64748b" />
       </lineSegments>
-      <mesh position={[size.x / 2, size.y / 2, -0.2]}>
-        <planeGeometry args={[size.x, size.y]} />
-        <meshBasicMaterial color="#e2e8f0" side={THREE.DoubleSide} />
-      </mesh>
+      {/* Seen from above only: from below the floor would hide the very
+          thing being inspected. A single part gets no floor at all. */}
+      {floor && (
+        <mesh position={[size.x / 2, size.y / 2, -0.2]}>
+          <planeGeometry args={[size.x, size.y]} />
+          <meshBasicMaterial color="#e2e8f0" side={THREE.FrontSide} />
+        </mesh>
+      )}
     </>
   );
 }
@@ -238,7 +242,7 @@ export function MjfViewer(props: MjfViewerProps) {
       <directionalLight position={[-300, -500, 900]} intensity={1.6} />
       <directionalLight position={[500, 400, 300]} intensity={0.6} />
       <ClippingSwitch enabled={plane !== null} />
-      <ChamberOutline size={chamberMm} />
+      <ChamberOutline size={chamberMm} floor={!part} />
       {part && (
         <group position={partOffset}>
           <SinglePart part={part} plane={null} />
