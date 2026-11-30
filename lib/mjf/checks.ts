@@ -39,7 +39,8 @@ export type CheckId =
   | "trappedPowder"
   | "multiBody"
   | "bodyClearance"
-  | "warp";
+  | "warp"
+  | "narrowGap";
 
 export interface Finding {
   id: CheckId;
@@ -48,7 +49,7 @@ export interface Finding {
   detailHe: string;
   fix: FixId | null;
   /** Which per-triangle overlay shows this finding in the viewer. */
-  overlay: "thin" | "thick" | null;
+  overlay: "thin" | "thick" | "gap" | null;
   /** A point to aim the camera at, mm. */
   focusMm?: { x: number; y: number; z: number };
 }
@@ -71,6 +72,16 @@ export interface PartReport {
   wallThickness: Float32Array;
   /** Per-triangle thickness of the section behind it, mm. */
   sectionThickness: Float32Array;
+  /**
+   * Per-triangle width of the gap the face looks out onto, mm: the distance
+   * to an opposing face of the same part. Infinity where the face looks at
+   * open space.
+   */
+  gapWidth: Float32Array;
+  /** Long and thin-walled: likely to warp as the build cools. */
+  warpRisk: boolean;
+  /** The chamber the fit was judged against, after margins, mm. */
+  usableChamberMm: { x: number; y: number; z: number };
   /** Voxel size the volumetric checks ran at, mm. */
   voxelMm: number;
   errorCount: number;
@@ -83,6 +94,56 @@ export interface CheckOptions {
   /** Voxel budget for the volumetric checks. */
   maxVoxels?: number;
   onProgress?: (fraction: number, labelHe: string) => void;
+  /**
+   * Margins the nesting engine keeps from the chamber walls, mm. The fit is
+   * judged against what nesting can actually use — a part that fits the raw
+   * chamber but not the usable one would be accepted here and refused there.
+   */
+  margins?: { sideMm: number; bottomMm: number; topMm: number };
+}
+
+/**
+ * Width of the gap each face looks out onto: a ray leaves the face along its
+ * OUTWARD normal, and a hit on a face turned back toward it is the far wall
+ * of a slot, a hinge clearance or a small hole. Gaps narrower than the
+ * process can keep open fuse shut or stay packed with powder — the most
+ * common MJF design failure after thin walls, and invisible to a check that
+ * only measures material.
+ */
+function measureGapWidth(mesh: MeshData, bvh: MeshBvh): Float32Array {
+  const p = mesh.positions;
+  const idx = mesh.indices;
+  const n = idx.length / 3;
+  const out = new Float32Array(n).fill(Infinity);
+  const normal = (t: number): [number, number, number] | null => {
+    const a = idx[t * 3] * 3, b = idx[t * 3 + 1] * 3, c = idx[t * 3 + 2] * 3;
+    const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+    const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz);
+    return len < 1e-12 ? null : [nx / len, ny / len, nz / len];
+  };
+  const eps = 1e-3;
+  for (let t = 0; t < n; t++) {
+    const nt = normal(t);
+    if (!nt) continue;
+    const a = idx[t * 3] * 3, b = idx[t * 3 + 1] * 3, c = idx[t * 3 + 2] * 3;
+    const hit = bvh.raycastClosest(
+      {
+        x: (p[a] + p[b] + p[c]) / 3 + nt[0] * eps,
+        y: (p[a + 1] + p[b + 1] + p[c + 1]) / 3 + nt[1] * eps,
+        z: (p[a + 2] + p[b + 2] + p[c + 2]) / 3 + nt[2] * eps,
+      },
+      { x: nt[0], y: nt[1], z: nt[2] }
+    );
+    if (!hit || hit.triangleIndex === t) continue;
+    const nh = normal(hit.triangleIndex);
+    // Only a face turned back toward this one bounds a gap; a glancing hit
+    // on a neighbouring face at a concave corner does not.
+    if (!nh || nt[0] * nh[0] + nt[1] * nh[1] + nt[2] * nh[2] > -0.5) continue;
+    out[t] = hit.distance + eps;
+  }
+  return out;
 }
 
 const mm = (v: number): string => (v < 10 ? v.toFixed(2) : v.toFixed(1));
@@ -198,14 +259,19 @@ export function checkPart(
 
   // --- Chamber fit ---------------------------------------------------------
   progress(0.15, "בודק התאמה לתא ההדפסה");
-  const fit = checkChamberFit(mesh, machine.buildVolumeMm);
-  const v = machine.buildVolumeMm;
+  const margins = options.margins ?? { sideMm: 5, bottomMm: 5, topMm: 5 };
+  const v = {
+    x: machine.buildVolumeMm.x - margins.sideMm * 2,
+    y: machine.buildVolumeMm.y - margins.sideMm * 2,
+    z: machine.buildVolumeMm.z - margins.bottomMm - margins.topMm,
+  };
+  const fit = checkChamberFit(mesh, v);
   if (fit.fit === "tooLarge") {
     findings.push({
       id: "chamber",
       severity: "error",
       titleHe: "החלק גדול מתא ההדפסה",
-      detailHe: `מידות החלק ${mm(mass.sizeMm.x)}×${mm(mass.sizeMm.y)}×${mm(mass.sizeMm.z)} מ״מ, והתא ${v.x}×${v.y}×${v.z} מ״מ. החלק אינו נכנס גם באלכסון, ויש לפצל אותו.`,
+      detailHe: `מידות החלק ${mm(mass.sizeMm.x)}×${mm(mass.sizeMm.y)}×${mm(mass.sizeMm.z)} מ״מ, והנפח השמיש בתא (אחרי שוליים) ${v.x}×${v.y}×${v.z} מ״מ. החלק אינו נכנס גם באלכסון, ויש לפצל אותו.`,
       fix: "split",
       overlay: null,
     });
@@ -214,7 +280,7 @@ export function checkPart(
       id: "chamber",
       severity: "warn",
       titleHe: "החלק נכנס לתא רק באלכסון",
-      detailHe: "הדפסה באלכסון אפשרית, אבל היא תופסת כמעט את כל התא ומקשה על קינון חלקים נוספים.",
+      detailHe: "הקינון האוטומטי ממקם חלקים רק בכיוונים ישרים, ולכן לא ימקם את החלק הזה. כדי להדפיס אותו יש לסובב אותו ידנית בתוכנת ההעמסה, או לפצל אותו.",
       fix: "split",
       overlay: null,
     });
@@ -364,14 +430,58 @@ export function checkPart(
     }
   }
 
+  // --- Narrow gaps --------------------------------------------------------
+  const gapWidth = measureGapWidth(mesh, bvh);
+  let gapArea = 0;
+  let narrowest = Infinity;
+  for (let t = 0; t < gapWidth.length; t++) {
+    if (gapWidth[t] < rules.minBodyClearanceMm) {
+      gapArea += walls.area[t];
+      if (gapWidth[t] < narrowest) narrowest = gapWidth[t];
+    }
+  }
+  if (gapArea > minArea) {
+    findings.push({
+      id: "narrowGap",
+      severity: "warn",
+      titleHe: "מרווחים צרים מדי",
+      detailHe: `כ-${mm(gapArea)} ממ״ר מהמשטח נמצאים מול משטח אחר של החלק במרחק קטן מ-${rules.minBodyClearanceMm} מ״מ (הצר ביותר ${mm(narrowest)} מ״מ). חריץ, ציר או חור צר כזה עלול להתאחות בהדפסה או להישאר מלא אבקה.`,
+      fix: null,
+      overlay: "gap",
+    });
+  }
+
   // --- Warp ----------------------------------------------------------------
-  const dims = [mass.sizeMm.x, mass.sizeMm.y, mass.sizeMm.z].sort((a, b) => a - b);
-  if (dims[2] >= rules.warpMinLengthMm && dims[0] > 0 && dims[2] / dims[0] >= rules.warpAspectRatio) {
+  // Judged on the typical WALL, not the bounding box: a 300 mm cover with a
+  // 20 mm rim is a thin part, and it is the one that comes out bowed.
+  const longest = Math.max(mass.sizeMm.x, mass.sizeMm.y, mass.sizeMm.z);
+  const finite: { t: number; a: number }[] = [];
+  let finiteArea = 0;
+  for (let t = 0; t < walls.thickness.length; t++) {
+    if (Number.isFinite(walls.thickness[t]) && walls.area[t] > 0) {
+      finite.push({ t: walls.thickness[t], a: walls.area[t] });
+      finiteArea += walls.area[t];
+    }
+  }
+  finite.sort((p, q) => p.t - q.t);
+  let typicalWall = longest;
+  for (let i = 0, acc = 0; i < finite.length; i++) {
+    acc += finite[i].a;
+    if (acc >= finiteArea / 2) {
+      typicalWall = finite[i].t;
+      break;
+    }
+  }
+  const slenderness = typicalWall > 0 ? longest / typicalWall : 0;
+  const warpRisk = longest >= rules.warpMinLengthMm && slenderness >= rules.warpAspectRatio;
+  if (longest >= rules.warpMinLengthMm && slenderness >= rules.warpAspectRatio / 2) {
     findings.push({
       id: "warp",
-      severity: "warn",
-      titleHe: "סיכון לעיוות",
-      detailHe: `החלק ארוך ודק (${mm(dims[2])} מ״מ על ${mm(dims[0])} מ״מ). חלקים כאלה נוטים להתעקם בקירור. מומלץ להדפיס אותו בהטיה ולא שוכב, או להוסיף צלעות חיזוק.`,
+      severity: warpRisk ? "warn" : "info",
+      titleHe: warpRisk ? "סיכון לעיוות" : "חלק גדול ודק-דופן",
+      // No orientation advice here on purpose: the reviewers disagreed on
+      // whether such parts print better flat or tilted, so neither is claimed.
+      detailHe: `אורך ${mm(longest)} מ״מ ודופן טיפוסית ${mm(typicalWall)} מ״מ. חלקים גדולים ודקי-דופן נוטים להתעקם בקירור. שקלו צלעות חיזוק או עיבוי הדופן, והקפידו על קירור מלא לפני הפירוק.`,
       fix: null,
       overlay: null,
     });
@@ -395,6 +505,9 @@ export function checkPart(
     findings,
     wallThickness: walls.thickness,
     sectionThickness,
+    gapWidth,
+    warpRisk,
+    usableChamberMm: v,
     voxelMm,
     errorCount,
     warnCount,

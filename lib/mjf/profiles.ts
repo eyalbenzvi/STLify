@@ -17,8 +17,6 @@ export interface MjfMachineProfile {
   layerHeightMm: number;
   /** Rough time per layer, seconds — drives the print-time estimate only. */
   secondsPerLayer: number;
-  /** Natural cooling time as a multiple of print time (rule of thumb). */
-  coolingFactor: number;
 }
 
 export interface MjfMaterialProfile {
@@ -42,6 +40,19 @@ export interface MjfMaterialProfile {
   linearStrainLimit: number;
   /** Share of fresh powder in the refresh mix (0..1). */
   freshPowderRatio: number;
+  /**
+   * Share of the loose powder lost per build (stuck to parts, sieving,
+   * blasting). An estimate to tune against the shop's own powder log.
+   */
+  powderLossRatio: number;
+  /**
+   * Natural cooling: hours per millimetre of build height, and a floor.
+   * Cooling follows the height of the powder bed, not the print time — a
+   * full-height build needs well over a day. Shop-experience figures, to be
+   * calibrated.
+   */
+  coolHoursPerMm: number;
+  minCoolingHours: number;
   /** True for elastomers: results are judged on strain, not stress. */
   flexible: boolean;
 }
@@ -54,7 +65,6 @@ export const MJF_MACHINES: MjfMachineProfile[] = [
     buildVolumeMm: { x: 380, y: 284, z: 380 },
     layerHeightMm: 0.08,
     secondsPerLayer: 8.7,
-    coolingFactor: 1.5,
   },
 ];
 
@@ -70,6 +80,9 @@ export const MJF_MATERIALS: MjfMaterialProfile[] = [
     breakStrain: 0.15,
     linearStrainLimit: 0.02,
     freshPowderRatio: 0.2,
+    powderLossRatio: 0.05,
+    coolHoursPerMm: 0.11,
+    minCoolingHours: 8,
     flexible: false,
   },
   {
@@ -83,6 +96,9 @@ export const MJF_MATERIALS: MjfMaterialProfile[] = [
     breakStrain: 1.2,
     linearStrainLimit: 0.1,
     freshPowderRatio: 0.2,
+    powderLossRatio: 0.05,
+    coolHoursPerMm: 0.11,
+    minCoolingHours: 8,
     flexible: true,
   },
 ];

@@ -163,7 +163,6 @@ export async function planCages(
     buildVolumeMm: { x: edge, y: edge, z: edge },
     layerHeightMm: 0.08,
     secondsPerLayer: 0,
-    coolingFactor: 0,
   };
   const miniSettings: MjfNestSettings = {
     ...settings,

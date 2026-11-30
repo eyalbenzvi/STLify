@@ -53,20 +53,33 @@ export interface LightenOutcome {
 }
 
 /**
- * Implicit lattice value, scaled so that `|value| < wall / 2` is a wall of
- * roughly the requested thickness. The gyroid's mean gradient is about
- * 1.36·k (k = 2π / cell), which is the constant that turns the
- * dimensionless field into millimetres.
+ * Implicit lattice value in millimetres: `|value| < wall / 2` is a wall whose
+ * THINNEST point is the requested thickness.
+ *
+ * The field is divided by its largest gradient on the surface, √3·k for both
+ * surfaces (k = 2π / cell). Dividing by a mean gradient, as this did before,
+ * made the wall come out 0.79–0.96 of the request for a gyroid — a "1 mm"
+ * lattice wall thinner than the tool's own 1 mm design rule. With √3 the
+ * wall is 1.0–1.23 of the request: never thinner than asked.
  */
 export function latticeDistance(kind: LatticeKind, cellMm: number): (x: number, y: number, z: number) => number {
   const k = (Math.PI * 2) / cellMm;
+  const inv = 1 / (Math.sqrt(3) * k);
   if (kind === "gyroid") {
-    const inv = 1 / (1.36 * k);
     return (x, y, z) =>
       (Math.sin(x * k) * Math.cos(y * k) + Math.sin(y * k) * Math.cos(z * k) + Math.sin(z * k) * Math.cos(x * k)) * inv;
   }
-  const inv = 1 / (1.0 * k);
   return (x, y, z) => (Math.cos(x * k) + Math.cos(y * k) + Math.cos(z * k)) * inv;
+}
+
+/**
+ * Share of the void a lattice fills, 0..1 — shown before the operator waits
+ * for the real thing. A sheet gyroid has about 3.1 cell-edges of surface per
+ * cell volume; the mean wall is about 1.14 of the requested minimum.
+ */
+export function latticeFillFraction(kind: LatticeKind, cellMm: number, wallMm: number): number {
+  const area = kind === "gyroid" ? 3.09 : 2.35;
+  return Math.min(1, (area * wallMm * 1.14) / cellMm);
 }
 
 const MAX_LEVELSET_CELLS = 10_000_000;

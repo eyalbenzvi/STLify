@@ -113,7 +113,7 @@ export interface SpacingViolation {
   distanceMm: number;
 }
 
-export type UnplacedReason = "tooLarge" | "noSpace" | "density" | "orientation";
+export type UnplacedReason = "tooLarge" | "noSpace" | "density" | "orientation" | "filler" | "nextBuild";
 
 export interface UnplacedPart {
   partId: string;

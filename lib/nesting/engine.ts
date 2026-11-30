@@ -42,7 +42,12 @@ const REASON_HE: Record<UnplacedReason, string> = {
   noSpace: "לא נשאר מקום בעוגות שתוכננו",
   density: "הצפיפות המרבית הושגה",
   orientation: "אינו נכנס בכיוון ההדפסה שנבחר",
+  filler: "חלק מילוי: לא נפתחת עוגה חדשה בשבילו",
+  nextBuild: "נשאר בתור לעוגה הבאה",
 };
+
+/** Fill assumed when splitting the time budget between builds, percent. */
+const ASSUMED_FILL_PCT = 12;
 
 /** Deterministic PRNG (mulberry32). */
 function makeRng(seed: number): () => number {
@@ -103,15 +108,16 @@ class ShapeCache {
     return m;
   }
 
-  mask(p: PreparedPart, orientation: number, extraHalo = 0): PartMask {
-    const key = `${p.part.id}|${orientation}|${extraHalo}`;
+  /** `solid` closes the part's concavities whatever the build setting says. */
+  mask(p: PreparedPart, orientation: number, extraHalo = 0, solid = false): PartMask {
+    const key = `${p.part.id}|${orientation}|${extraHalo}|${solid ? 1 : 0}`;
     let m = this.masks.get(key);
     if (!m) {
       m = buildPartMask(this.orientedMesh(p, orientation), {
         voxelMm: this.settings.voxelMm,
         spacingMm: p.spacingMm,
         extraKeepOutMm: p.massive ? this.settings.massiveSpacingMm : 0,
-        fillConcavities: !this.settings.allowNestingInside || p.part.solidEnvelope === true,
+        fillConcavities: solid || !this.settings.allowNestingInside || p.part.solidEnvelope === true,
         extraHaloVoxels: extraHalo,
         volumeMm3: p.volumeMm3,
       });
@@ -545,13 +551,16 @@ export async function nestBuilds(
   }
 
   const totalVolume = pool.reduce((s, i) => s + i.prepared.volumeMm3, 0);
-  const expectedBuilds = Math.max(
-    1,
-    Math.ceil(totalVolume / ((settings.maxDensityPct / 100) * frame.chamberVolumeMm3 || 1))
-  );
+  // The time budget is for the WHOLE run, so it has to be split by a
+  // realistic build count. With no density cap "volume / chamber" says one
+  // build for almost any pool; real builds of mixed parts fill to roughly an
+  // eighth of the chamber, and that is what the split assumes.
+  const fillPct = Math.min(settings.maxDensityPct, ASSUMED_FILL_PCT);
+  const expectedBuilds = Math.max(1, Math.ceil(totalVolume / ((fillPct / 100) * frame.chamberVolumeMm3 || 1)));
   const budgetPerBuildMs = (settings.timeBudgetSec * 1000) / Math.min(expectedBuilds, maxBuilds);
 
   const builds: BuildResult[] = [];
+  let fillersLeft = false;
   let iterations = 0;
   const snapshot = (): NestResult => ({
     builds: builds.slice(),
@@ -565,6 +574,12 @@ export async function nestBuilds(
 
   while (pool.length > 0 && builds.length < maxBuilds && frame.nx > 0 && frame.ny > 0 && frame.nz > 0) {
     if (hooks.shouldStop?.() && builds.length > 0) break;
+    // Filler parts ride along when there is room; they never justify a
+    // build of their own.
+    if (builds.length > 0 && pool.every((i) => i.prepared.part.priority <= 1 && !i.prepared.part.mandatory)) {
+      fillersLeft = true;
+      break;
+    }
     const buildStart = now();
     const rng = makeRng(settings.seed + builds.length * 7919);
     let best: PassResult | null = null;
@@ -624,6 +639,25 @@ export async function nestBuilds(
       build = toBuild(builds.length, records, frame, machine, settings, cache);
     }
 
+    // A part locked inside another (a pin through a ring, a ball in a
+    // cage-like housing) is taken out and placed again with its holder
+    // treated as solid. If there is no other room it waits for the next
+    // build: two scrapped customer parts cost more than a little density.
+    if (build.interlocked.length > 0) {
+      const keyOf = (r: PlacedRecord): string => `${r.instance.prepared.part.id}#${r.instance.instance}`;
+      const held = new Set(build.interlocked.map((p) => `${p.part.partId}#${p.part.instance}`));
+      const holders = new Set(build.interlocked.map((p) => `${p.heldBy.partId}#${p.heldBy.instance}`));
+      const original = new Map(records.map((r) => [keyOf(r), r]));
+      const preplaced = records
+        .filter((r) => !held.has(keyOf(r)))
+        .map((r) => (holders.has(keyOf(r)) ? { ...r, mask: cache.mask(r.instance.prepared, r.orientation, 0, true) } : r));
+      const redo = records.filter((r) => held.has(keyOf(r))).map((r) => r.instance);
+      const retry = await runPass(redo, frame, { ...settings, maxDensityPct: 100 }, cache, {}, preplaced);
+      // Holders go back to their real masks for the report and the export.
+      records = retry.placed.map((r) => (holders.has(keyOf(r)) ? (original.get(keyOf(r)) as PlacedRecord) : r));
+      build = toBuild(builds.length, records, frame, machine, settings, cache);
+    }
+
     const placedKeys = new Set(records.map((r) => `${r.instance.prepared.part.id}#${r.instance.instance}`));
     pool = pool.filter((i) => !placedKeys.has(`${i.prepared.part.id}#${i.instance}`));
     // Say WHY this build did not take everything: an operator who sees a
@@ -645,8 +679,18 @@ export async function nestBuilds(
     else {
       // A part left over once every build is closed either never fitted an
       // empty chamber's density cap or simply ran out of planned builds.
+      // What is left when the run stops is one of: filler that did not earn
+      // a build, parts waiting for a build that was not asked for, parts a
+      // density cap kept out, or parts that found no room.
+      const part = inst.prepared.part;
       const reason: UnplacedReason =
-        densityRejected.has(id) && builds.length < maxBuilds ? "density" : "noSpace";
+        fillersLeft && part.priority <= 1 && !part.mandatory
+          ? "filler"
+          : builds.length >= maxBuilds && builds.length > 0
+            ? "nextBuild"
+            : densityRejected.has(id)
+              ? "density"
+              : "noSpace";
       unplaced.set(id, { count: 1, reason });
     }
   }

@@ -18,33 +18,57 @@ export interface BuildQuantities {
   /** Powder bed height, mm. */
   heightMm: number;
   printHours: number;
+  /** Natural cooling before unpacking, hours. */
   coolingHours: number;
   /** Fused material, g. */
   fusedGrams: number;
   /** Loose powder filling the rest of the bed, g. */
   loosePowderGrams: number;
-  /** Fresh powder the build consumes: fused + refresh share of the loose. */
+  /** Everything the build unit must hold: fused + loose, g. */
+  loadedPowderGrams: number;
+  /** Fresh powder the build consumes in steady state, g. */
   freshPowderGrams: number;
+  /**
+   * Used powder left over beyond what the next mix can absorb, g. Non-zero
+   * for sparse builds: they fuse less than the refresh ratio adds.
+   */
+  surplusUsedPowderGrams: number;
 }
 
+/**
+ * Quantities of one build.
+ *
+ * Fresh powder: the refresh ratio is the fresh share of the WHOLE mix that
+ * is loaded, and the fused parts are drawn from that mix. So a build needs
+ * `ratio × (fused + loose)` fresh powder — unless it fuses (and loses) more
+ * than that, in which case what was consumed has to be replaced. The earlier
+ * formula added the ratio on top of the fused mass and overstated the powder
+ * line of every quote by half or more at ordinary densities.
+ */
 export function buildQuantities(
   fusedVolumeMm3: number,
   heightMm: number,
   machine: MjfMachineProfile,
   material: MjfMaterialProfile
 ): BuildQuantities {
-  const layers = Math.ceil(Math.max(0, heightMm) / machine.layerHeightMm);
+  const height = Math.max(0, heightMm);
+  const layers = Math.ceil(height / machine.layerHeightMm);
   const printHours = (layers * machine.secondsPerLayer) / 3600;
-  const bedVolume = machine.buildVolumeMm.x * machine.buildVolumeMm.y * Math.max(0, heightMm);
+  const bedVolume = machine.buildVolumeMm.x * machine.buildVolumeMm.y * height;
   const fusedGrams = (fusedVolumeMm3 / 1000) * material.partDensityGCm3;
   const loosePowderGrams = (Math.max(0, bedVolume - fusedVolumeMm3) / 1000) * material.powderBulkDensityGCm3;
+  const loaded = fusedGrams + loosePowderGrams;
+  const byMix = material.freshPowderRatio * loaded;
+  const consumed = fusedGrams + loosePowderGrams * material.powderLossRatio;
   return {
     heightMm,
     printHours,
-    coolingHours: printHours * machine.coolingFactor,
+    coolingHours: height > 0 ? Math.max(material.minCoolingHours, height * material.coolHoursPerMm) : 0,
     fusedGrams,
     loosePowderGrams,
-    freshPowderGrams: fusedGrams + loosePowderGrams * material.freshPowderRatio,
+    loadedPowderGrams: loaded,
+    freshPowderGrams: Math.max(byMix, consumed),
+    surplusUsedPowderGrams: Math.max(0, byMix - consumed),
   };
 }
 

@@ -198,6 +198,36 @@ describe("nestBuilds", () => {
     expect(full.builds[0].closedBy).toBe("space");
   });
 
+  it("never opens a build for filler parts alone", async () => {
+    // One block per build at this cap; the filler copies that do not fit
+    // build 1 must not create builds 2 and 3.
+    const s = settings({ maxDensityPct: 2 });
+    const result = await nestBuilds(
+      [part("order", [100, 100, 61.5], { priority: 3 }), part("stock", [100, 100, 61.5], { quantity: 2, priority: 1 })],
+      machine,
+      s,
+      {},
+      { maxIterations: 1 }
+    );
+    expect(result.builds).toHaveLength(1);
+    expect(result.builds[0].placements.map((p) => p.partId)).toEqual(["order"]);
+    expect(result.unplaced).toEqual([
+      { partId: "stock", count: 2, reason: "filler", reasonHe: "חלק מילוי: לא נפתחת עוגה חדשה בשבילו" },
+    ]);
+  });
+
+  it("plans only the next build when asked, and says the rest is queued", async () => {
+    const result = await nestBuilds(
+      [part("big", [300, 270, 300], { quantity: 3, orientation: "locked" })],
+      machine,
+      settings(),
+      {},
+      { maxIterations: 1, maxBuilds: 1 }
+    );
+    expect(result.builds).toHaveLength(1);
+    expect(result.unplaced[0]).toMatchObject({ partId: "big", count: 2, reason: "nextBuild" });
+  });
+
   it("puts mandatory and high-priority parts in the first build", async () => {
     const s = settings({ maxDensityPct: 4 });
     const result = await nestBuilds(
@@ -302,10 +332,25 @@ describe("nestBuilds", () => {
       {},
       { maxIterations: 1, maxBuilds: 1 }
     );
-    expect(result.placed).toBe(2);
-    expect(result.builds[0].interlocked).toEqual([
-      { part: { partId: "ball", instance: 0 }, heldBy: { partId: "shell", instance: 0 } },
-    ]);
+    // The ball is not left sealed in: with nowhere else to go in this
+    // chamber it waits for the next build, and nothing is reported locked.
+    expect(result.placed).toBe(1);
+    expect(result.builds[0].placements.map((p) => p.partId)).toEqual(["shell"]);
+    expect(result.builds[0].interlocked).toHaveLength(0);
+    expect(result.unplaced).toEqual([{ partId: "ball", count: 1, reason: "nextBuild", reasonHe: "נשאר בתור לעוגה הבאה" }]);
+    // With a second build allowed, it goes there.
+    const two = await nestBuilds(
+      [
+        part("shell", [0, 0, 0], { mesh: shell, orientation: "locked", volumeMm3: 60 ** 3 - 52 ** 3 }),
+        part("ball", [16, 16, 16], { orientation: "locked" }),
+      ],
+      tight,
+      settings({ voxelMm: 2, maxDensityPct: 100 }),
+      {},
+      { maxIterations: 1 }
+    );
+    expect(two.placed).toBe(2);
+    expect(two.builds).toHaveLength(2);
   });
 
   it("reports the layer area profile and both density figures", async () => {

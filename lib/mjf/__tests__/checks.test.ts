@@ -107,6 +107,44 @@ describe("checkPart", () => {
     expect(ids(r)).toContain("meshOpen:error");
   });
 
+  it("judges the chamber fit against the usable volume, not the raw chamber", () => {
+    // 376 mm fits the 380 mm chamber but not the 370 mm left after margins.
+    expect(ids(check(boxMesh(376, 50, 50)))).toContain("chamber:warn");
+    expect(check(boxMesh(376, 50, 50)).chamberFit).toBe("fitsDiagonally");
+    expect(check(boxMesh(366, 50, 50)).chamberFit).toBe("fits");
+    expect(check(boxMesh(40, 30, 6)).usableChamberMm).toEqual({ x: 370, y: 274, z: 370 });
+  });
+
+  it("finds a slot too narrow to stay open", () => {
+    // Two 20 mm blocks joined by a thin bridge, 0.3 mm apart: a living gap.
+    const slotted = mergeMeshes([boxMesh(20, 20, 20), boxMesh(20, 20, 20, [20.3, 0, 0])]);
+    const r = check(slotted);
+    expect(ids(r)).toContain("narrowGap:warn");
+    const narrow = Array.from(r.gapWidth).filter((g) => g < 0.5).length;
+    expect(narrow).toBeGreaterThanOrEqual(4);
+    // A plain block has no gaps at all.
+    const solid = check(boxMesh(40, 30, 6));
+    expect(ids(solid)).not.toContain("narrowGap:warn");
+    expect(Array.from(solid.gapWidth).every((g) => !Number.isFinite(g))).toBe(true);
+  });
+
+  it("flags warp from wall thickness, including a thin part with a tall rim", () => {
+    expect(check(boxMesh(300, 200, 3)).warpRisk).toBe(true);
+    // A 300 mm tray: 3 mm floor with 25 mm rims. Its bounding box is only
+    // 12:1, which the old rule passed.
+    const tray = mergeMeshes([
+      boxMesh(300, 200, 3),
+      boxMesh(300, 3, 22, [0, 0, 3]),
+      boxMesh(300, 3, 22, [0, 197, 3]),
+    ]);
+    expect(check(tray).warpRisk).toBe(true);
+    expect(check(boxMesh(300, 60, 40)).warpRisk).toBe(false);
+    // The advice no longer tells the operator how to orient the part.
+    const text = check(boxMesh(300, 200, 3)).findings.find((f) => f.id === "warp")?.detailHe ?? "";
+    expect(text).not.toContain("בהטיה");
+    expect(text).not.toContain("שוכב");
+  });
+
   it("reports the chamber, warp and close bodies", () => {
     expect(ids(check(boxMesh(700, 20, 20)))).toContain("chamber:error");
     expect(ids(check(boxMesh(300, 200, 3)))).toContain("warp:warn");

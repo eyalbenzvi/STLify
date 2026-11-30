@@ -40,8 +40,8 @@ describe("lightenPart", () => {
     // edge, so 1 mm walls in 10 mm cells fill roughly 31% of it.
     const voidVolume = 36 ** 3;
     const fraction = (filled.volumeAfterMm3 - hollow.volumeAfterMm3) / voidVolume;
-    expect(fraction).toBeGreaterThan(0.2);
-    expect(fraction).toBeLessThan(0.42);
+    expect(fraction).toBeGreaterThan(0.27);
+    expect(fraction).toBeLessThan(0.48);
     expect(filled.latticeGapMm).toBeCloseTo(4, 5);
   });
 
@@ -125,7 +125,20 @@ describe("cost", () => {
     expect(q.fusedGrams).toBeCloseTo(4040, 0);
     // Bed 41,009,600 mm³ minus the parts, at 0.425 g/cm³.
     expect(q.loosePowderGrams).toBeCloseTo(((41_009_600 - 4_000_000) / 1000) * 0.425, 0);
-    expect(q.freshPowderGrams).toBeCloseTo(q.fusedGrams + q.loosePowderGrams * 0.2, 3);
+    expect(q.loadedPowderGrams).toBeCloseTo(q.fusedGrams + q.loosePowderGrams, 6);
+    // At about 10% density the parts fuse roughly what a 20% refresh adds:
+    // fresh powder is what was consumed (fused + 5% handling loss), not
+    // "fused plus 20% of the rest".
+    const consumed = q.fusedGrams + q.loosePowderGrams * 0.05;
+    expect(q.freshPowderGrams).toBeCloseTo(Math.max(0.2 * q.loadedPowderGrams, consumed), 3);
+    expect(q.freshPowderGrams).toBeLessThan(q.fusedGrams + q.loosePowderGrams * 0.2);
+    // Cooling follows bed height: a full build needs well over a day.
+    expect(q.coolingHours).toBeCloseTo(380 * 0.11, 3);
+    expect(buildQuantities(100_000, 30, machine, pa12).coolingHours).toBe(8);
+    // A sparse build adds more fresh powder than it uses up.
+    const sparse = buildQuantities(400_000, 380, machine, pa12);
+    expect(sparse.freshPowderGrams).toBeCloseTo(0.2 * sparse.loadedPowderGrams, 3);
+    expect(sparse.surplusUsedPowderGrams).toBeGreaterThan(0);
   });
 
   it("shows no money until every rate is filled", () => {
