@@ -303,3 +303,107 @@ test("a debug file downloaded from the result replays headlessly to the same bui
   expect(lines[0]).toContain("trimesh_plate_holes.stl x1");
   assertQuiet();
 });
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("the whole journey fits a 390 px screen: cards instead of a table, no sideways scroll", async ({ page }) => {
+    const assertQuiet = watchForErrors(page);
+    /** Neither the document nor the scrolling frame may be wider than the screen. */
+    const fits = async (where: string): Promise<void> => {
+      const m = await page.evaluate(() => ({
+        doc: document.documentElement.scrollWidth,
+        frame: document.querySelector("header")?.parentElement?.scrollWidth ?? 0,
+        width: window.innerWidth,
+      }));
+      expect(m.doc, `document width on ${where}`).toBeLessThanOrEqual(m.width);
+      expect(m.frame, `frame width on ${where}`).toBeLessThanOrEqual(m.width);
+    };
+
+    await openNest(page);
+    await fits("the empty list");
+    // All five steps are on the bar without scrolling it.
+    for (const id of ["parts", "settings", "run", "result", "export"]) await expect(page.getByTestId(`step-${id}`)).toBeInViewport();
+
+    await page.getByTestId("nest-file-input").setInputFiles([
+      sample("trimesh_featuretype.stl"),
+      sample("trimesh_idler_riser.stl"),
+      sample("nasa_fablab_artifact.stl"),
+    ]);
+    const rows = page.getByTestId("nest-row");
+    await expect(rows).toHaveCount(3);
+    // Every part is a card that lies inside the screen, not a 820 px row.
+    for (let i = 0; i < 3; i++) {
+      const box = await rows.nth(i).boundingBox();
+      expect(box?.x ?? -1).toBeGreaterThanOrEqual(0);
+      expect((box?.x ?? 0) + (box?.width ?? 999)).toBeLessThanOrEqual(390);
+    }
+    // The step's main action is pinned in view however long the list is.
+    await expect(page.getByTestId("nest-to-settings")).toBeInViewport();
+
+    // Quantity: typed, then nudged with a finger-sized button; the field is
+    // 16 px so a phone does not zoom into it.
+    const qty = rows.nth(0).getByTestId("nest-row-qty");
+    await qty.fill("6");
+    const plus = rows.nth(0).getByRole("button", { name: /^הוסף/ });
+    const plusBox = await plus.boundingBox();
+    expect(Math.min(plusBox?.width ?? 0, plusBox?.height ?? 0)).toBeGreaterThanOrEqual(44);
+    await plus.click();
+    await expect(qty).toHaveValue("7");
+    await expect(page.getByTestId("kpi-copies")).toHaveText("9");
+    expect(await qty.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
+
+    // The occasional controls are folded into the card and one tap away.
+    await expect(rows.nth(0).getByTestId("nest-row-orientation")).toBeHidden();
+    await rows.nth(0).getByTestId("nest-row-more").click();
+    await rows.nth(0).getByTestId("nest-row-orientation").selectOption("flat");
+    await rows.nth(0).getByTestId("nest-row-mandatory").check();
+    await expect(rows.nth(0).getByTestId("nest-row-more")).toContainText("שוכב");
+    await expect(rows.nth(0).getByTestId("nest-row-more")).toContainText("חובה");
+    await rows.nth(0).getByTestId("nest-row-more").click();
+
+    // No pointer to hover with: the picture opens the large preview.
+    await expect(page.getByTestId("nest-preview")).toBeHidden();
+    await rows.nth(2).getByTestId("nest-row-thumb").click();
+    await expect(page.getByTestId("nest-preview-sheet")).toContainText("nasa_fablab_artifact.stl");
+    await page.getByTestId("nest-preview-sheet-close").click();
+    await expect(page.getByTestId("nest-preview-sheet")).toHaveCount(0);
+
+    // One quantity for every row is still there, folded.
+    await page.getByTestId("nest-bulk-toggle").click();
+    await expect(page.getByTestId("nest-bulk-apply")).toBeVisible();
+    await page.getByTestId("nest-bulk-toggle").click();
+    await fits("the parts list");
+
+    await page.getByTestId("nest-to-settings").click();
+    await expect(page.getByTestId("nest-table")).toBeHidden();
+    await page.getByTestId("nest-budget").fill("0");
+    await fits("the settings");
+    await expect(page.getByTestId("nest-start")).toBeInViewport();
+    await page.getByTestId("nest-start").click();
+
+    await expect(page.getByTestId("nest-summary")).toContainText("שובצו 9 מתוך 9", { timeout: 120_000 });
+    // The build is drawn across the screen at a usable height, with the
+    // slider that cuts it right below and the way onward pinned.
+    const viewer = await page.getByTestId("mjf-viewer").boundingBox();
+    expect(viewer?.width ?? 0).toBeGreaterThanOrEqual(380);
+    expect(viewer?.height ?? 0).toBeGreaterThanOrEqual(260);
+    expect(viewer?.height ?? 999).toBeLessThanOrEqual(844 / 2);
+    await expect(page.getByTestId("nest-clip")).toBeInViewport();
+    await expect(page.getByTestId("kpi-parts")).toHaveText("9");
+    await fits("the result");
+    await expect(page.getByTestId("nest-to-export")).toBeInViewport();
+    await page.getByTestId("nest-to-export").click();
+
+    await page.getByTestId("nest-job-name").fill("M1");
+    await fits("the export");
+    await expect(page.getByTestId("nest-export-all")).toBeInViewport();
+    const download = page.waitForEvent("download");
+    await page.getByTestId("nest-export-all").click();
+    expect((await download).suggestedFilename()).toBe("mjf-M1-01.zip");
+
+    await page.getByTestId("step-parts").click();
+    await clearList(page);
+    assertQuiet();
+  });
+});

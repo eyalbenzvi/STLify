@@ -55,6 +55,7 @@ import {
   DropZone,
   JobProgress,
   Kpi,
+  MobileActionBar,
   ModuleShell,
   Notice,
   NumberInput,
@@ -148,6 +149,8 @@ export function NestModule() {
   const [isolate, setIsolate] = useState<string | null>(null);
   const [restored, setRestored] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  /** The part whose picture was pressed: shown large in a sheet on a phone. */
+  const [inspectId, setInspectId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exported, setExported] = useState<number[]>([]);
   const [target, setTarget] = useState<ExportTarget>("all");
@@ -676,7 +679,7 @@ export function NestModule() {
   };
   const debugPanel = result ? (
     <details className="text-xs text-slate-500" data-testid="nest-debug">
-      <summary className="cursor-pointer">התוצאה נראית שגויה? קובץ דיבאג</summary>
+      <summary className="cursor-pointer max-lg:py-3 max-lg:text-sm">התוצאה נראית שגויה? קובץ דיבאג</summary>
       <p className="mt-1">
         מתעד בדיוק מה נכנס לקינון ומה יצא, כדי שאפשר יהיה לשחזר את הריצה. שום דבר לא נשלח אוטומטית.
       </p>
@@ -809,7 +812,7 @@ export function NestModule() {
     ? (() => {
         const d = derive(previewPart);
         return (
-          <section className="rounded-lg border border-slate-200 p-3" data-testid="nest-preview" aria-label="תצוגה מקדימה של החלק">
+          <section className="rounded-lg border border-slate-200 p-3 max-lg:hidden" data-testid="nest-preview" aria-label="תצוגה מקדימה של החלק">
             <div className="flex justify-center rounded-md bg-slate-50">
               <PartThumb part={previewPart} colorIndex={pool.indexOf(previewPart)} size={200} />
             </div>
@@ -830,6 +833,60 @@ export function NestModule() {
       })()
     : null;
 
+  // The same preview on a narrow screen, where there is no pointer to hover
+  // with and no room to keep it open: a sheet, opened from a part's picture.
+  const inspectPart = step === "parts" ? (pool.find((p) => p.id === inspectId) ?? null) : null;
+  const previewSheet = inspectPart
+    ? (() => {
+        const d = derive(inspectPart);
+        return (
+          <div
+            className="fixed inset-0 z-40 flex items-end bg-slate-900/50 lg:hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label="תצוגה מוגדלת של החלק"
+            data-testid="nest-preview-sheet"
+            onClick={() => setInspectId(null)}
+          >
+            <div className="max-h-[88dvh] w-full overflow-y-auto rounded-t-2xl bg-white p-4 shadow-xl" onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-start gap-3">
+                <p className="min-w-0 flex-1 break-all text-start text-base font-bold text-slate-800" dir="ltr">
+                  {inspectPart.name}
+                </p>
+                <button
+                  type="button"
+                  aria-label="סגור"
+                  data-testid="nest-preview-sheet-close"
+                  onClick={() => setInspectId(null)}
+                  className="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-slate-100 text-lg text-slate-600"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="mt-2 flex justify-center rounded-lg bg-slate-50">
+                <PartThumb part={inspectPart} colorIndex={pool.indexOf(inspectPart)} size={280} />
+              </div>
+              <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1.5 text-sm">
+                <dt className="text-slate-500">מידות</dt>
+                <dd dir="ltr" className="text-end">{dims(d.sizeMm)} mm</dd>
+                <dt className="text-slate-500">נפח</dt>
+                <dd>{(d.volumeMm3 / 1000).toFixed(1)} סמ״ק</dd>
+                <dt className="text-slate-500">משקל ליחידה</dt>
+                <dd>{((d.volumeMm3 / 1000) * material.partDensityGCm3).toFixed(1)} ג׳</dd>
+                <dt className="text-slate-500">כמות</dt>
+                <dd>{inspectPart.quantity}</dd>
+              </dl>
+              <div className="mt-4 flex gap-2">
+                <SecondaryButton onClick={() => void openInPrep(inspectPart)} testId="nest-preview-sheet-prep">פתח בהכנת חלק</SecondaryButton>
+                <span className="flex-1" />
+                <SecondaryButton onClick={() => setInspectId(null)}>סגור</SecondaryButton>
+              </div>
+            </div>
+          </div>
+        );
+      })()
+    : null;
+
   let panel: React.ReactNode;
   if (step === "parts") {
     panel = (
@@ -846,7 +903,7 @@ export function NestModule() {
         <label className="flex flex-col gap-1 text-sm">
           <span className="text-slate-600">מספר הזמנה או לקוח לקבצים הבאים (לא חובה)</span>
           <input
-            className="rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
+            className="rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200 max-lg:min-h-11"
             value={orderForNext}
             data-testid="nest-order-next"
             onChange={(e) => setOrderForNext(e.target.value)}
@@ -883,18 +940,23 @@ export function NestModule() {
           </>
         ) : (
           <>
-            <p className="text-xs text-slate-500">
+            {/* One row on a phone (the button between them is pinned to the
+                bottom of the screen there); three stacked items on a desk. */}
+            <div className="max-lg:flex max-lg:items-center max-lg:justify-between max-lg:gap-3 lg:contents">
+            <p className="text-xs text-slate-500 max-lg:text-sm">
               {HE.parts(pool.length)} שונים, {HE.copies(totals.copies)}.
             </p>
-            <PrimaryButton onClick={() => setStep("settings")} disabled={!hasParts} testId="nest-to-settings">
-              המשך להגדרות
-            </PrimaryButton>
+            <MobileActionBar>
+              <PrimaryButton onClick={() => setStep("settings")} disabled={!hasParts} testId="nest-to-settings">
+                המשך להגדרות
+              </PrimaryButton>
+            </MobileActionBar>
             {confirmClear ? (
-              <div className="flex gap-2">
+              <div className="flex gap-2 max-lg:min-w-0 max-lg:flex-1">
                 <button
                   type="button"
                   data-testid="nest-clear-confirm"
-                  className="flex-1 rounded-md bg-red-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-red-700"
+                  className="flex-1 rounded-md bg-red-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-red-700 max-lg:min-h-11"
                   onClick={() => {
                     setUndoPool(pool);
                     setPool([]);
@@ -912,7 +974,9 @@ export function NestModule() {
                 נקה את כל הרשימה
               </SecondaryButton>
             )}
+            </div>
             {previewCard}
+            {previewSheet}
           </>
         )}
       </div>
@@ -930,7 +994,7 @@ export function NestModule() {
         <fieldset className="flex flex-col gap-1.5 text-sm">
           <legend className="mb-1 text-slate-600">מה לתכנן</legend>
           {([["all", "את כל הרשימה", "כמה עוגות שיידרשו"], ["next", "רק את העוגה הבאה", "כל הזמן מושקע בעוגה אחת; השאר נשאר בתור"]] as const).map(([value, labelHe, hintHe]) => (
-            <label key={value} className="flex items-start gap-2">
+            <label key={value} className="flex items-start gap-2 max-lg:min-h-11 max-lg:items-center max-lg:gap-3">
               <input
                 type="radio"
                 name="scope"
@@ -999,9 +1063,11 @@ export function NestModule() {
           )}
         </div>
 
-        <PrimaryButton onClick={start} disabled={!hasParts || running || pending > 0} testId="nest-start">
-          {pending > 0 ? `ממתין לסיום הבדיקות (${included.length - unchecked}/${included.length})` : "התחל קינון"}
-        </PrimaryButton>
+        <MobileActionBar>
+          <PrimaryButton onClick={start} disabled={!hasParts || running || pending > 0} testId="nest-start">
+            {pending > 0 ? `ממתין לסיום הבדיקות (${included.length - unchecked}/${included.length})` : "התחל קינון"}
+          </PrimaryButton>
+        </MobileActionBar>
         {pending > 0 && (
           <SecondaryButton onClick={start} disabled={running} testId="nest-start-now">
             התחל עכשיו בלי לחכות לבדיקות
@@ -1009,7 +1075,7 @@ export function NestModule() {
         )}
 
         <details className="rounded-md border border-slate-200 p-3">
-          <summary className="cursor-pointer text-sm font-bold text-slate-700">הגדרות מתקדמות</summary>
+          <summary className="cursor-pointer text-sm font-bold text-slate-700 max-lg:py-2.5">הגדרות מתקדמות</summary>
           <div className="mt-3 grid grid-cols-2 gap-3">
             <NumberInput labelHe="שוליים מהתחתית" unitHe="מ״מ" value={settings.marginBottomMm} min={0} max={50} onChange={(v) => set("marginBottomMm", v)} />
             <NumberInput labelHe="שוליים מלמעלה" unitHe="מ״מ" value={settings.marginTopMm} min={0} max={50} onChange={(v) => set("marginTopMm", v)} />
@@ -1018,14 +1084,14 @@ export function NestModule() {
             <NumberInput labelHe="רזולוציית הקינון" unitHe="מ״מ" value={settings.voxelMm} min={1} max={6} step={0.5} onChange={(v) => set("voxelMm", v)} hintHe="קטן יותר = צפוף יותר ואיטי יותר" />
             <label className="flex flex-col gap-1 text-sm">
               <span className="text-slate-600">כיוונים לחלק חופשי</span>
-              <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm" value={settings.orientationSamples} onChange={(e) => set("orientationSamples", Number(e.target.value))}>
+              <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm max-lg:min-h-11" value={settings.orientationSamples} onChange={(e) => set("orientationSamples", Number(e.target.value))}>
                 <option value={6}>6 (מהיר)</option>
                 <option value={12}>12</option>
                 <option value={24}>24 (יסודי)</option>
               </select>
             </label>
           </div>
-          <label className="mt-3 flex items-center gap-2 text-sm">
+          <label className="mt-3 flex items-center gap-2 text-sm max-lg:min-h-11 max-lg:gap-3">
             <input type="checkbox" checked={settings.useCages} data-testid="nest-cages" onChange={(e) => set("useCages", e.target.checked)} />
             ארוז חלקים זעירים בכלובים (Sinter box), כדי שלא יאבדו בניקוי
           </label>
@@ -1035,7 +1101,7 @@ export function NestModule() {
               <NumberInput labelHe="גודל כלוב מרבי" unitHe="מ״מ" value={settings.cageInnerMm} min={20} max={200} step={5} onChange={(v) => set("cageInnerMm", v)} />
             </div>
           )}
-          <label className="mt-3 flex items-center gap-2 text-sm">
+          <label className="mt-3 flex items-center gap-2 text-sm max-lg:min-h-11 max-lg:gap-3">
             <input type="checkbox" checked={settings.allowNestingInside} onChange={(e) => set("allowNestingInside", e.target.checked)} />
             מותר למקם חלק בתוך חלל או חור של חלק אחר
           </label>
@@ -1063,11 +1129,13 @@ export function NestModule() {
           {settings.timeBudgetSec > 0 ? ` · שיפור עד ${clock(settings.timeBudgetSec)} אחרי הפתרון הראשון` : ""}
           {result ? ` · שובצו ${placedSoFar} מתוך ${result.requested}` : ""}
         </p>
-        <PrimaryButton onClick={() => handle.current?.stop()} disabled={!result || placedSoFar === 0} testId="nest-stop">
-          עצור והשתמש בתוצאה הנוכחית
-        </PrimaryButton>
+        <MobileActionBar>
+          <PrimaryButton onClick={() => handle.current?.stop()} disabled={!result || placedSoFar === 0} testId="nest-stop">
+            עצור והשתמש בתוצאה הנוכחית
+          </PrimaryButton>
+        </MobileActionBar>
         <Notice tone="info">העוגה מתמלאת בתצוגה תוך כדי החישוב. התוצאה הטובה ביותר עד כה נשמרת, ואפשר לעצור בכל רגע.</Notice>
-        <button type="button" className="self-start text-sm text-slate-500 underline" onClick={() => handle.current?.cancel()} data-testid="nest-cancel">
+        <button type="button" className="self-start text-sm text-slate-500 underline max-lg:min-h-11" onClick={() => handle.current?.cancel()} data-testid="nest-cancel">
           בטל וחזור להגדרות
         </button>
       </div>
@@ -1121,7 +1189,7 @@ export function NestModule() {
           </div>
         )}
         {result.builds.length > 1 && (
-          <div role="tablist" aria-label="עוגות" className="flex flex-wrap gap-1">
+          <div role="tablist" aria-label="עוגות" className="flex flex-wrap gap-1 max-lg:-order-2 max-lg:flex-nowrap max-lg:overflow-x-auto">
             {result.builds.map((b, i) => (
               <button
                 key={i}
@@ -1134,7 +1202,7 @@ export function NestModule() {
                   setClip(null);
                   setIsolate(null);
                 }}
-                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm ${i === activeBuild ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}
+                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm max-lg:min-h-11 max-lg:flex-none ${i === activeBuild ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}
               >
                 {(b.spacingViolations.length > 0 || b.interlocked.length > 0) && <span className="h-2 w-2 rounded-full bg-red-500" title="יש בעיה בעוגה הזו" />}
                 עוגה {i + 1} · {b.placements.length}
@@ -1174,8 +1242,9 @@ export function NestModule() {
               <dt className="text-slate-500">אבקה טרייה נצרכת</dt><dd>{(quantities.freshPowderGrams / 1000).toFixed(2)} ק״ג</dd>
             </dl>
             <AreaChart area={build.layerAreaMm2} stepMm={build.layerStepMm} chamberArea={machine.buildVolumeMm.x * machine.buildVolumeMm.y} cursorMm={clip} />
-            <label className="flex flex-col gap-1 text-sm">
-              <span className="flex items-center justify-between text-slate-600">
+            {/* On a phone, directly under the 3D view it cuts. */}
+            <label className="flex flex-col gap-1 text-sm max-lg:-order-1">
+              <span className="flex items-center justify-between text-slate-600 max-lg:min-h-6">
                 <span>הצג עד גובה: {clip === null ? "הכול" : `${clip.toFixed(0)} מ״מ`}</span>
                 {clip !== null && (
                   <button type="button" className="text-xs text-blue-700 underline" onClick={() => setClip(null)}>
@@ -1191,6 +1260,7 @@ export function NestModule() {
                 max={Math.ceil(build.heightMm)}
                 step={2}
                 value={clip ?? Math.ceil(build.heightMm)}
+                className="max-lg:h-11"
                 data-testid="nest-clip"
                 onChange={(e) => {
                   const v = Number(e.target.value);
@@ -1199,7 +1269,7 @@ export function NestModule() {
               />
             </label>
             <details className="rounded-md border border-slate-200 p-3" open>
-              <summary className="cursor-pointer text-sm font-bold text-slate-700">מה בעוגה הזו ({HE.parts(contents.length)} שונים)</summary>
+              <summary className="cursor-pointer text-sm font-bold text-slate-700 max-lg:py-2.5">מה בעוגה הזו ({HE.parts(contents.length)} שונים)</summary>
               <ul className="mt-2 flex flex-col gap-1 text-sm" data-testid="nest-contents">
                 {contents.map((c) => (
                   <li key={c.partId}>
@@ -1208,7 +1278,7 @@ export function NestModule() {
                       aria-pressed={isolate === c.partId}
                       title="הצג רק את החלק הזה בעוגה"
                       onClick={() => setIsolate(isolate === c.partId ? null : c.partId)}
-                      className={`flex w-full items-center gap-2 rounded px-2 py-1 text-start hover:bg-slate-100 ${isolate === c.partId ? "bg-blue-50 ring-1 ring-blue-300" : ""}`}
+                      className={`flex w-full items-center gap-2 rounded px-2 py-1 text-start hover:bg-slate-100 max-lg:min-h-11 ${isolate === c.partId ? "bg-blue-50 ring-1 ring-blue-300" : ""}`}
                     >
                       <span className="h-3 w-3 flex-none rounded-sm" style={{ background: colorOf(c.partId) }} />
                       <span className="min-w-0 flex-1 truncate" dir="ltr">{nameOf(c.partId)}</span>
@@ -1225,9 +1295,11 @@ export function NestModule() {
             </details>
           </>
         )}
-        <PrimaryButton onClick={() => setStep("export")} disabled={result.builds.length === 0} testId="nest-to-export">
-          המשך לייצוא
-        </PrimaryButton>
+        <MobileActionBar>
+          <PrimaryButton onClick={() => setStep("export")} disabled={result.builds.length === 0} testId="nest-to-export">
+            המשך לייצוא
+          </PrimaryButton>
+        </MobileActionBar>
         <SecondaryButton onClick={() => setStep("settings")}>שנה הגדרות וקנן מחדש</SecondaryButton>
         {debugPanel}
       </div>
@@ -1242,7 +1314,7 @@ export function NestModule() {
         <label className="flex flex-col gap-1 text-sm">
           <span className="text-slate-600">שם העבודה (מופיע בשמות הקבצים ובדף העוגה)</span>
           <input
-            className="rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
+            className="rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200 max-lg:min-h-11"
             dir="ltr"
             value={jobName}
             placeholder={defaultJobName(materialId)}
@@ -1253,7 +1325,7 @@ export function NestModule() {
         <fieldset className="flex flex-col gap-2 rounded-md border border-slate-200 p-3 text-sm">
           <legend className="px-1 text-slate-600">לאיזו תוכנה טוענים</legend>
           {TARGETS.map((t) => (
-            <label key={t.id} className="flex items-start gap-2">
+            <label key={t.id} className="flex items-start gap-2 max-lg:min-h-11 max-lg:items-center max-lg:gap-3">
               <input
                 type="radio"
                 name="target"
@@ -1269,10 +1341,10 @@ export function NestModule() {
             </label>
           ))}
           <details>
-            <summary className="cursor-pointer text-xs text-slate-500">התאמה ידנית של הקבצים</summary>
+            <summary className="cursor-pointer text-xs text-slate-500 max-lg:py-3 max-lg:text-sm">התאמה ידנית של הקבצים</summary>
             <div className="mt-2 flex flex-col gap-1.5">
               {([["instanced3mf", "3MF עם מיקומים"], ["flat3mf", "3MF שטוח (כל חלק כתוב במקומו)"], ["stlZip", `STL לכל עותק, כבר במקומו (${copies} קבצים)`]] as const).map(([key, labelHe]) => (
-                <label key={key} className="flex items-center gap-2">
+                <label key={key} className="flex items-center gap-2 max-lg:min-h-11 max-lg:gap-3">
                   <input
                     type="checkbox"
                     checked={carriers[key]}
@@ -1288,7 +1360,7 @@ export function NestModule() {
           </details>
         </fieldset>
         <details className="rounded-md border border-slate-200 p-3">
-          <summary className="cursor-pointer text-sm font-bold text-slate-700">מחירים לדוח (נשמרים במכשיר)</summary>
+          <summary className="cursor-pointer text-sm font-bold text-slate-700 max-lg:py-2.5">מחירים לדוח (נשמרים במכשיר)</summary>
           <p className="my-2 text-xs text-slate-500">בלי מחירים הדוח מציג כמויות בלבד: ק״ג אבקה ושעות.</p>
           <div className="grid grid-cols-2 gap-3">
             {rate("powderPricePerKg", "מחיר אבקה", `${rates.currencyHe} לק״ג`)}
@@ -1318,9 +1390,11 @@ export function NestModule() {
             </label>
           </Notice>
         )}
-        <PrimaryButton onClick={() => void exportBuilds(result.builds.map((_, i) => i))} disabled={exporting || nothing || (risky && !exportAnyway)} testId="nest-export-all">
-          {exporting ? "מכין קבצים…" : nothing ? "בחרו לפחות קובץ אחד" : result.builds.length > 1 ? `הורד את כל ${result.builds.length} העוגות` : "הורד את העוגה"}
-        </PrimaryButton>
+        <MobileActionBar>
+          <PrimaryButton onClick={() => void exportBuilds(result.builds.map((_, i) => i))} disabled={exporting || nothing || (risky && !exportAnyway)} testId="nest-export-all">
+            {exporting ? "מכין קבצים…" : nothing ? "בחרו לפחות קובץ אחד" : result.builds.length > 1 ? `הורד את כל ${result.builds.length} העוגות` : "הורד את העוגה"}
+          </PrimaryButton>
+        </MobileActionBar>
         {result.builds.length > 1 && (
           <SecondaryButton onClick={() => void exportBuilds([activeBuild])} disabled={exporting || nothing || (risky && !exportAnyway)}>
             הורד רק את עוגה {activeBuild + 1}
@@ -1375,6 +1449,7 @@ export function NestModule() {
         queueCheck(part);
       }}
       onPreview={setPreviewId}
+      onInspect={setInspectId}
       previewId={previewPart?.id ?? null}
       onSetQuantities={(ids, quantity) => {
         setUndoPool(pool);
@@ -1420,13 +1495,16 @@ export function NestModule() {
       headerExtra={
         <label className="flex items-center gap-2 text-sm">
           <span className="text-slate-500">חומר</span>
-          <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm" value={materialId} data-testid="material-select" disabled={running} onChange={(e) => changeMaterial(e.target.value)}>
+          <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm max-lg:min-h-11" value={materialId} data-testid="material-select" disabled={running} onChange={(e) => changeMaterial(e.target.value)}>
             {MJF_MATERIALS.map((m) => (
               <option key={m.id} value={m.id}>{m.nameHe}</option>
             ))}
           </select>
         </label>
       }
+      // On a phone the settings form and the export form are the whole page:
+      // the list is one step back and the build one step back, respectively.
+      mobileView={step === "settings" || step === "export" ? "hide" : "show"}
       panel={panel}
       view={view}
       summary={summary}

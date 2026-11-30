@@ -5,6 +5,14 @@
  * switches between the three parts of the app, a numbered step bar that is
  * always visible, a side panel that shows the CURRENT step only, the 3D
  * view, and a summary line with the numbers that matter right now.
+ *
+ * Below the `lg` breakpoint (phones, small tablets) the frame is ONE column
+ * that scrolls as a page: the top bar scrolls away, the step bar sticks to
+ * the top, the numbers stick to the bottom as one swipeable line, and the
+ * primary action of the step (see MobileActionBar) sits just above them. A
+ * 3D view, when there is one, comes first at a fixed share of the screen; a
+ * view that is not a canvas (a list, a placeholder) follows the panel at its
+ * natural height. Nothing is rendered twice: the same markup re-flows.
  */
 
 import { AppNav } from "@/components/ui/AppNav";
@@ -34,6 +42,11 @@ export function ModuleShell(props: {
    * it, and the work in progress is gone.
    */
   onDropFiles?: (files: File[]) => void;
+  /**
+   * Narrow screens only: "hide" drops the view from the page for a step
+   * where it would only push the form away (default "show").
+   */
+  mobileView?: "show" | "hide";
 }) {
   const [dragging, setDragging] = useState(false);
   const onDropFiles = props.onDropFiles;
@@ -74,30 +87,38 @@ export function ModuleShell(props: {
     };
   }, [onDropFiles]);
   return (
-    <div className="flex h-dvh flex-col bg-slate-100 text-slate-800">
+    // 16 px form text on narrow screens: anything smaller makes iOS zoom the
+    // page on focus. Set here so every field inside either module gets it.
+    // Tick boxes and radio buttons are drawn at 24 px there: the global
+    // touch rule would blow them up to 40 px discs, and the row they label
+    // is the thing a finger hits anyway.
+    <div className="flex h-dvh flex-col bg-slate-100 text-slate-800 max-lg:overflow-y-auto max-lg:overflow-x-hidden max-lg:[&_input]:text-base max-lg:[&_input[type=checkbox]]:min-h-6! max-lg:[&_input[type=checkbox]]:min-w-6! max-lg:[&_input[type=radio]]:min-h-6! max-lg:[&_input[type=radio]]:min-w-6! max-lg:[&_select]:text-base max-lg:[&_textarea]:text-base">
       {dragging && (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-blue-600/15" data-testid="drop-overlay">
           <p className="rounded-xl border-2 border-dashed border-blue-500 bg-white px-10 py-8 text-lg font-bold text-blue-700 shadow-lg">שחררו כאן</p>
         </div>
       )}
-      <header className="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-4 py-2 shadow-sm">
-        <AppNav current={props.current} />
-        <h1 className="text-sm text-slate-500">{props.titleHe}</h1>
-        <div className="ms-auto flex items-center gap-2">{props.headerExtra}</div>
+      <header className="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-3 py-2 shadow-sm lg:px-4">
+        <AppNav current={props.current} stretch />
+        {/* A row of its own on a phone: the title gives way to the controls. */}
+        <div className="flex min-w-0 items-center gap-x-3 gap-y-2 max-sm:w-full sm:contents">
+          <h1 className="whitespace-nowrap text-sm text-slate-500 max-sm:min-w-0 max-sm:truncate max-sm:text-xs">{props.titleHe}</h1>
+          <div className="ms-auto flex flex-wrap items-center justify-end gap-2 max-sm:min-w-0 max-sm:flex-1">{props.headerExtra}</div>
+        </div>
       </header>
 
-      <ol aria-label="שלבים" className="flex gap-1 overflow-x-auto border-b border-slate-200 bg-white px-4 py-2">
+      <ol aria-label="שלבים" className="flex flex-none gap-1 overflow-x-auto border-b border-slate-200 bg-white px-4 py-2 max-lg:sticky max-lg:top-0 max-lg:z-20 max-sm:px-2 max-sm:py-1.5">
         {props.steps.map((s, i) => {
           const active = s.id === props.activeStep;
           return (
-            <li key={s.id} className="flex-none">
+            <li key={s.id} className="flex-none max-sm:min-w-0 max-sm:flex-1">
               <button
                 type="button"
                 disabled={!s.enabled}
                 aria-current={active ? "step" : undefined}
                 data-testid={`step-${s.id}`}
                 onClick={() => props.onStep(s.id)}
-                className={`flex items-center gap-2 rounded-full px-3 py-1.5 text-sm transition-colors ${
+                className={`flex items-center gap-2 rounded-full px-3 py-1.5 text-sm transition-colors max-lg:min-h-11 max-sm:w-full max-sm:flex-col max-sm:justify-center max-sm:gap-0.5 max-sm:rounded-lg max-sm:px-1 max-sm:py-1 max-sm:text-xs ${
                   active
                     ? "bg-blue-600 text-white"
                     : s.enabled
@@ -106,7 +127,7 @@ export function ModuleShell(props: {
                 }`}
               >
                 <span
-                  className={`flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold ${
+                  className={`flex h-5 w-5 flex-none items-center justify-center rounded-full text-xs font-bold ${
                     active ? "bg-white text-blue-700" : s.done ? "bg-emerald-500 text-white" : "bg-white text-slate-500"
                   }`}
                 >
@@ -119,16 +140,39 @@ export function ModuleShell(props: {
         })}
       </ol>
 
-      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        <aside className="max-h-[48dvh] w-full flex-none overflow-y-auto border-b border-slate-200 bg-white p-4 lg:max-h-none lg:w-[400px] lg:border-b-0 lg:border-e">
+      <div className="flex flex-col max-lg:flex-[1_0_auto] max-lg:has-[[data-mobile-action]]:pb-[4.5rem] lg:min-h-0 lg:flex-1 lg:flex-row">
+        <aside className="w-full flex-none border-b border-slate-200 bg-white p-3 lg:w-[400px] lg:overflow-y-auto lg:border-b-0 lg:border-e lg:p-4">
           {props.panel}
         </aside>
-        <main className="relative min-h-[240px] flex-1">{props.view}</main>
+        <main
+          className={`relative max-lg:grid max-lg:min-h-20 max-lg:flex-none max-lg:grid-cols-[minmax(0,1fr)] max-lg:has-[canvas]:order-first max-lg:has-[canvas]:h-[42dvh] max-lg:has-[canvas]:min-h-[260px] max-lg:has-[canvas]:border-b max-lg:has-[canvas]:border-slate-200 lg:min-h-[240px] lg:flex-1 ${
+            props.mobileView === "hide" ? "max-lg:hidden" : ""
+          }`}
+        >
+          {props.view}
+        </main>
       </div>
 
-      <footer className="flex flex-wrap items-center gap-x-6 gap-y-1 border-t border-slate-200 bg-white px-4 py-2 text-sm">
+      <footer className="flex flex-none items-center gap-x-6 gap-y-1 border-t border-slate-200 bg-white px-4 py-2 text-sm max-lg:sticky max-lg:bottom-0 max-lg:z-20 max-lg:h-10 max-lg:gap-x-4 max-lg:overflow-x-auto max-lg:whitespace-nowrap max-lg:px-3 max-lg:py-0 lg:flex-wrap">
         {props.summary}
       </footer>
+    </div>
+  );
+}
+
+/**
+ * The primary action(s) of a step. On a wide screen this is nothing: the
+ * buttons sit in the panel where they are written. On a narrow one the same
+ * buttons are pinned above the summary line, so "continue" never has to be
+ * scrolled to. One element either way, so a test id stays unique.
+ */
+export function MobileActionBar(props: { children: ReactNode }) {
+  return (
+    <div
+      data-mobile-action
+      className="max-lg:fixed max-lg:inset-x-0 max-lg:bottom-10 max-lg:z-30 max-lg:flex max-lg:items-stretch max-lg:gap-2 max-lg:border-t max-lg:border-slate-200 max-lg:bg-white max-lg:px-3 max-lg:py-2 max-lg:shadow-[0_-4px_12px_rgba(15,23,42,0.08)] lg:contents"
+    >
+      {props.children}
     </div>
   );
 }
@@ -145,7 +189,7 @@ export function Kpi(props: {
   const tone =
     props.tone === "error" ? "text-red-700" : props.tone === "warn" ? "text-amber-700" : props.tone === "ok" ? "text-emerald-700" : "text-slate-800";
   return (
-    <span className="flex items-baseline gap-1.5">
+    <span className="flex items-baseline gap-1.5 max-lg:flex-none">
       <span className="text-xs text-slate-500">{props.labelHe}</span>
       {props.onClick ? (
         <button
@@ -178,7 +222,7 @@ export function PrimaryButton(props: {
       onClick={props.onClick}
       disabled={props.disabled}
       data-testid={props.testId}
-      className="w-full rounded-md bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+      className="w-full rounded-md bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300 max-lg:min-h-12 max-lg:text-base"
     >
       {props.children}
     </button>
@@ -197,7 +241,7 @@ export function SecondaryButton(props: {
       onClick={props.onClick}
       disabled={props.disabled}
       data-testid={props.testId}
-      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-300"
+      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-300 max-lg:min-h-11"
     >
       {props.children}
     </button>
@@ -226,7 +270,7 @@ export function JobProgress(props: {
           type="button"
           onClick={props.onCancel}
           data-testid="job-cancel"
-          className="mt-2 rounded border border-blue-300 bg-white px-3 py-1 text-xs text-blue-700 hover:bg-blue-100"
+          className="mt-2 rounded border border-blue-300 bg-white px-3 py-1 text-xs text-blue-700 hover:bg-blue-100 max-lg:min-h-11 max-lg:text-sm"
         >
           {props.cancelLabelHe ?? "ביטול"}
         </button>
@@ -345,10 +389,10 @@ export function NumberInput(props: {
       <span className="flex items-center gap-2">
         <input
           {...inputProps}
-          className="w-28 rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
+          className="w-28 rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200 max-lg:min-h-11 max-lg:min-w-0 max-lg:flex-1"
           data-testid={props.testId}
         />
-        {props.unitHe && <span className="text-xs text-slate-500">{props.unitHe}</span>}
+        {props.unitHe && <span className="text-xs text-slate-500 max-lg:w-12 max-lg:flex-none">{props.unitHe}</span>}
       </span>
       {props.hintHe && <span className="text-xs leading-snug text-slate-400">{props.hintHe}</span>}
     </label>
@@ -371,7 +415,7 @@ export function QuantityStepper(props: {
   const { inputProps, nudge } = useNumberDraft({ ...props, integer: true, step: 1 });
   const min = props.min ?? 0;
   const max = props.max ?? Infinity;
-  const button = "flex h-8 w-8 flex-none items-center justify-center text-lg leading-none text-slate-600 hover:bg-slate-100 disabled:text-slate-300 disabled:hover:bg-transparent";
+  const button = "flex h-8 w-8 flex-none items-center justify-center text-lg leading-none text-slate-600 hover:bg-slate-100 disabled:text-slate-300 disabled:hover:bg-transparent max-lg:h-11 max-lg:w-11 max-lg:text-2xl";
   return (
     <span className="inline-flex items-stretch overflow-hidden rounded-md border border-slate-300 bg-white focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-200" dir="ltr">
       <button type="button" className={button} aria-label={`הפחת: ${props.ariaLabel}`} disabled={props.value <= min} onClick={() => nudge(-1)}>
@@ -381,7 +425,7 @@ export function QuantityStepper(props: {
         {...inputProps}
         aria-label={props.ariaLabel}
         data-testid={props.testId}
-        className="w-14 border-x border-slate-200 text-center text-sm font-bold focus:outline-none"
+        className="w-14 border-x border-slate-200 text-center text-sm font-bold focus:outline-none max-lg:w-16"
       />
       <button type="button" className={button} aria-label={`הוסף: ${props.ariaLabel}`} disabled={props.value >= max} onClick={() => nudge(1)}>
         +
@@ -404,7 +448,7 @@ export function DropZone(props: {
 }) {
   return (
     <label
-      className={`flex cursor-pointer flex-col items-center gap-2 rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 text-center hover:border-blue-400 hover:bg-blue-50 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-200 ${props.compact ? "p-3" : "p-6"}`}
+      className={`flex cursor-pointer flex-col items-center gap-2 rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 text-center hover:border-blue-400 hover:bg-blue-50 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-200 max-lg:min-h-11 max-lg:justify-center ${props.compact ? "p-3" : "p-6"}`}
     >
       <span className="text-sm font-bold text-slate-700">{props.titleHe}</span>
       {!props.compact && <span className="text-xs text-slate-500">{props.hintHe}</span>}
