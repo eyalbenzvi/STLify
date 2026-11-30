@@ -78,7 +78,13 @@ export interface MjfJobMap {
     output: StrengthResult;
   };
   nest: {
-    input: { parts: NestPart[]; machine: MjfMachineProfile; settings: MjfNestSettings };
+    input: {
+      parts: NestPart[];
+      machine: MjfMachineProfile;
+      settings: MjfNestSettings;
+      /** Plan at most this many builds (1 = only the next one). */
+      maxBuilds?: number;
+    };
     output: NestResult & { notesHe: string[] };
   };
 }
@@ -171,10 +177,11 @@ const handlers: { [N in MjfJobName]: Handler<N> } = {
       shouldStop: () => ctx.isStopRequested() || ctx.isCancelled(),
       checkpoint: ctx.checkpoint,
     };
+    const options = input.maxBuilds ? { maxBuilds: input.maxBuilds } : {};
     if (!input.settings.useCages) {
-      return { ...(await nestBuilds(input.parts, input.machine, input.settings, hooks)), notesHe: [] };
+      return { ...(await nestBuilds(input.parts, input.machine, input.settings, hooks, options)), notesHe: [] };
     }
-    return nestWithCages(await getGeometryKernel(), input.parts, input.machine, input.settings, hooks);
+    return nestWithCages(await getGeometryKernel(), input.parts, input.machine, input.settings, hooks, options);
   },
 };
 

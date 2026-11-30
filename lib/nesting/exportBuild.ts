@@ -168,6 +168,8 @@ function safeName(name: string): string {
 
 export interface BuildPackageOptions {
   title: string;
+  /** File-name stem for everything in the package, e.g. "261130-PA12-01". */
+  filePrefix?: string;
   /** Which carriers to include. */
   instanced3mf: boolean;
   flat3mf: boolean;
@@ -188,7 +190,7 @@ export async function buildNestPackage(
 ): Promise<Blob> {
   const encoder = new TextEncoder();
   const byId = new Map(parts.map((p) => [p.id, p]));
-  const prefix = `build-${String(build.index + 1).padStart(2, "0")}`;
+  const prefix = options.filePrefix ?? `build-${String(build.index + 1).padStart(2, "0")}`;
   const entries: ZipEntry[] = [];
 
   const threeMf = async (instanced: boolean): Promise<Uint8Array> => {

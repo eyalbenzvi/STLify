@@ -120,7 +120,25 @@ describe("report", () => {
     expect(html).toContain('dir="rtl"');
     expect(html).toContain("תושבת &lt;A&gt;");
     expect(html).not.toContain("תושבת <A>");
-    expect(html).toContain("מפת פירוק");
+    expect(html).toContain("מפת פריקה");
+    // The sheet identifies the job, leaves room for sign-off, and says how
+    // much of each order is in this build.
+    const named = buildReportHtml(result.builds[0], {
+      title: "עוגה",
+      jobName: "261130-PA12",
+      parts,
+      machine,
+      material: getMjfMaterial("pa12"),
+      settings,
+      rates: EMPTY_COST_RATES,
+      result,
+      orderedOf: (id) => (id === "a" ? 8 : 4),
+    });
+    expect(named).toContain("261130-PA12-01");
+    expect(named).toContain("אושר לפירוק");
+    expect(named).toContain("5 מתוך 8 (3 לא שובצו)");
+    expect(named).toContain("מיון לפי הזמנה");
+    expect(named).toContain("אבקה להעמסה");
     expect(html).toContain("לא הוזנו כל המחירים");
     expect(html).toContain("<svg");
   });

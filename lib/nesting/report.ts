@@ -10,6 +10,8 @@
 
 import { buildCost, buildQuantities, partShare } from "@/lib/mjf/cost";
 import type { MjfCostRates, MjfMachineProfile, MjfMaterialProfile, MjfNestSettings } from "@/lib/mjf/profiles";
+import { meshDataBounds } from "@/lib/geometry/meshData";
+import { HE } from "@/lib/mjf/hebrew";
 import type { BuildResult, NestPart, NestResult } from "./types";
 
 const esc = (s: string): string =>
@@ -18,13 +20,19 @@ const n1 = (v: number): string => v.toFixed(1);
 const n0 = (v: number): string => Math.round(v).toLocaleString("en-US");
 
 /**
- * Distinct, print-friendly colour for the i-th unique part, as #rrggbb so
- * the same value works in SVG, CSS and three.js. Golden-angle hue steps
- * keep neighbours in the list far apart on the wheel.
+ * Colour of the i-th unique part, as #rrggbb so the same value works in
+ * SVG, CSS and three.js.
+ *
+ * Hues run from green-teal through blue to magenta only. Red, amber and
+ * plain green mean "blocks printing", "check this" and "fine" everywhere
+ * else in the product; a bracket drawn in alarm red reads as a bracket with
+ * a problem. Lightness alternates so neighbours in the list stay apart.
  */
 export function partColor(i: number): string {
-  const h = ((i * 137.508) % 360) / 60;
-  const s = 0.62, l = 0.52;
+  const hue = 160 + ((i * 67) % 170);
+  const h = hue / 60;
+  const s = 0.55;
+  const l = [0.5, 0.38, 0.62][i % 3];
   const c = (1 - Math.abs(2 * l - 1)) * s;
   const x = c * (1 - Math.abs((h % 2) - 1));
   const m = l - c / 2;
@@ -49,15 +57,43 @@ function areaChart(build: BuildResult, chamberArea: number): string {
 <text x="${w / 2}" y="${h + 14}" font-size="10" text-anchor="middle">שיא: ${n1((max / chamberArea) * 100)}% משטח התא</text></svg>`;
 }
 
+export interface ReportContext {
+  title: string;
+  /**
+   * Name of the job as typed by the operator. Printed on the sheet and used
+   * in file names, so paper, files and the machine's job list can be matched.
+   */
+  jobName?: string;
+  parts: NestPart[];
+  machine: MjfMachineProfile;
+  material: MjfMaterialProfile;
+  settings: MjfNestSettings;
+  rates: MjfCostRates;
+  /** The whole run: other builds, unplaced parts, cages. */
+  result?: NestResult;
+  dateHe?: string;
+  /** Colour of a part, the SAME one the screen uses. */
+  colorOf?: (partId: string) => string;
+  /** Preview image of a part (data URL), where the caller can draw one. */
+  thumbnailOf?: (partId: string) => string | null;
+  /** Copies of a part ordered in total, to print "8 of 10". */
+  orderedOf?: (partId: string) => number;
+}
+
+/** Identifier of one build: job name plus build number. */
+export function buildId(jobName: string | undefined, index: number): string {
+  const n = String(index + 1).padStart(2, "0");
+  return jobName ? `${jobName}-${n}` : `build-${n}`;
+}
+
 function unpackMap(
   build: BuildResult,
-  parts: NestPart[],
-  machine: MjfMachineProfile,
+  ctx: ReportContext,
+  colorOf: (id: string) => string,
   bandMm: number
 ): string {
-  const order = [...new Set(build.placements.map((p) => p.partId))].sort();
-  const colorOf = new Map(order.map((id, i) => [id, partColor(i)]));
-  const nameOf = new Map(parts.map((p) => [p.id, p.name]));
+  const { machine, parts } = ctx;
+  const byId = new Map(parts.map((p) => [p.id, p]));
   const scale = 0.9;
   const w = machine.buildVolumeMm.x * scale, h = machine.buildVolumeMm.y * scale;
   const bands: string[] = [];
@@ -74,30 +110,22 @@ function unpackMap(
         const y = (machine.buildVolumeMm.y - p.boundsMm.max[1]) * scale;
         const rw = (p.boundsMm.max[0] - p.boundsMm.min[0]) * scale;
         const rh = (p.boundsMm.max[1] - p.boundsMm.min[1]) * scale;
-        return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" fill="${colorOf.get(p.partId)}" fill-opacity="0.55" stroke="#1e293b" stroke-width="0.6"/>
+        return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" fill="${colorOf(p.partId)}" fill-opacity="0.55" stroke="#1e293b" stroke-width="0.6"/>
 <text x="${(x + rw / 2).toFixed(1)}" y="${(y + rh / 2 + 3).toFixed(1)}" font-size="${Math.max(6, Math.min(11, rw / 3)).toFixed(0)}" text-anchor="middle">${i + 1}</text>`;
       })
       .join("\n");
     const list = here
-      .map(({ p, i }) => `<li><b>${i + 1}</b> ${esc(nameOf.get(p.partId) ?? p.partId)} (עותק ${p.instance + 1})</li>`)
+      .map(({ p, i }) => {
+        const part = byId.get(p.partId);
+        const order = part?.orderRef ? ` · ${esc(part.orderRef)}` : "";
+        return `<li><b>${i + 1}</b> ${esc(part?.name ?? p.partId)} (עותק ${p.instance + 1})${order}</li>`;
+      })
       .join("");
-    bands.push(`<section class="band"><h3>גובה ${n0(low)}–${n0(top)} מ״מ · ${here.length} חלקים</h3>
+    bands.push(`<section class="band"><h3>גובה ${n0(low)}–${n0(top)} מ״מ · ${HE.parts(here.length)}</h3>
 <div class="bandrow"><svg viewBox="0 0 ${w.toFixed(0)} ${h.toFixed(0)}" width="${w.toFixed(0)}" height="${h.toFixed(0)}" class="map">
 <rect x="0" y="0" width="${w.toFixed(0)}" height="${h.toFixed(0)}" fill="#f8fafc" stroke="#94a3b8"/>${rects}</svg><ol class="plist">${list}</ol></div></section>`);
   }
   return bands.join("\n");
-}
-
-export interface ReportContext {
-  title: string;
-  parts: NestPart[];
-  machine: MjfMachineProfile;
-  material: MjfMaterialProfile;
-  settings: MjfNestSettings;
-  rates: MjfCostRates;
-  /** Unplaced parts of the whole run, shown on the first build's sheet. */
-  result?: NestResult;
-  dateHe?: string;
 }
 
 /** Self-contained HTML report for one build. */
@@ -107,6 +135,7 @@ export function buildReportHtml(build: BuildResult, ctx: ReportContext): string 
   const cost = buildCost(q, rates);
   const chamberArea = machine.buildVolumeMm.x * machine.buildVolumeMm.y;
   const byId = new Map(parts.map((p) => [p.id, p]));
+  const id = buildId(ctx.jobName, build.index);
 
   // Per-part totals and cost share.
   const groups = new Map<string, { count: number; volume: number; box: number }>();
@@ -120,22 +149,100 @@ export function buildReportHtml(build: BuildResult, ctx: ReportContext): string 
     totalBox += box;
     groups.set(p.partId, g);
   }
-  const volumeOf = (id: string): number => byId.get(id)?.volumeMm3 ?? 0;
-  for (const [id, g] of groups) g.volume = volumeOf(id) * g.count;
+  for (const [pid, g] of groups) g.volume = (byId.get(pid)?.volumeMm3 ?? 0) * g.count;
   const order = [...groups.keys()].sort();
+  const fallbackColor = new Map(order.map((pid, i) => [pid, partColor(i)]));
+  const colorOf = (pid: string): string => ctx.colorOf?.(pid) ?? fallbackColor.get(pid) ?? "#64748b";
   const money = (v: number | null): string => (v === null ? "—" : `${n0(v)} ${rates.currencyHe}`);
+  const sizeOf = (pid: string): string => {
+    const part = byId.get(pid);
+    if (!part) return "";
+    const b = meshDataBounds(part.mesh);
+    return `${n0(b.max.x - b.min.x)}×${n0(b.max.y - b.min.y)}×${n0(b.max.z - b.min.z)}`;
+  };
+  // Where the rest of an order went: "8 מתוך 10; 2 בעוגה 2".
+  const elsewhere = (pid: string, here: number): string => {
+    const ordered = ctx.orderedOf?.(pid);
+    if (ordered === undefined) return String(here);
+    const others: string[] = [];
+    let placed = here;
+    for (const other of ctx.result?.builds ?? []) {
+      if (other.index === build.index) continue;
+      const n = other.placements.filter((p) => p.partId === pid).length;
+      if (n > 0) {
+        others.push(`${n} בעוגה ${other.index + 1}`);
+        placed += n;
+      }
+    }
+    if (ordered > placed) others.push(`${ordered - placed} לא שובצו`);
+    return `${here} מתוך ${ordered}${others.length ? ` (${others.join(", ")})` : ""}`;
+  };
+  const share = (pid: string): number => {
+    const g = groups.get(pid)!;
+    return partShare({ volumeMm3: g.volume, boxVolumeMm3: g.box }, { volumeMm3: build.fusedVolumeMm3, boxVolumeMm3: totalBox });
+  };
+  const thumb = (pid: string): string => {
+    const url = ctx.thumbnailOf?.(pid);
+    return url ? `<img src="${url}" width="48" height="48" alt="">` : `<span class="sw" style="background:${colorOf(pid)}"></span>`;
+  };
   const rows = order
-    .map((id, i) => {
-      const g = groups.get(id)!;
-      const part = byId.get(id);
-      const share = partShare({ volumeMm3: g.volume, boxVolumeMm3: g.box }, { volumeMm3: build.fusedVolumeMm3, boxVolumeMm3: totalBox });
-      return `<tr><td><span class="sw" style="background:${partColor(i)}"></span>${esc(part?.name ?? id)}</td><td>${esc(part?.orderRef ?? "")}</td><td>${g.count}</td>
-<td>${n1((g.volume / 1000) * material.partDensityGCm3)}</td><td>${n1(share * 100)}%</td><td>${money(cost.price === null ? null : cost.price * share)}</td></tr>`;
+    .map((pid) => {
+      const g = groups.get(pid)!;
+      const part = byId.get(pid);
+      const sh = share(pid);
+      return `<tr><td class="pic">${thumb(pid)}</td><td><span class="sw" style="background:${colorOf(pid)}"></span>${esc(part?.name ?? pid)}</td>
+<td dir="ltr">${sizeOf(pid)}</td><td>${esc(part?.orderRef ?? "")}</td><td>${esc(elsewhere(pid, g.count))}</td>
+<td>${n1((g.volume / 1000) * material.partDensityGCm3)}</td><td>${n1(sh * 100)}%</td><td>${money(cost.price === null ? null : cost.price * sh)}</td><td class="tick"></td></tr>`;
     })
     .join("\n");
 
+  // Sorting list: one block per order, for the person at the sorting table.
+  const byOrder = new Map<string, string[]>();
+  for (const pid of order) {
+    const key = byId.get(pid)?.orderRef?.trim() || "";
+    byOrder.set(key, [...(byOrder.get(key) ?? []), pid]);
+  }
+  const orderBlocks =
+    byOrder.size > 1 || (byOrder.size === 1 && !byOrder.has(""))
+      ? `<h2>מיון לפי הזמנה</h2>` +
+        [...byOrder.entries()]
+          .sort(([a], [b]) => a.localeCompare(b, "he"))
+          .map(([key, pids]) => {
+            const count = pids.reduce((s, pid) => s + groups.get(pid)!.count, 0);
+            const grams = pids.reduce((s, pid) => s + (groups.get(pid)!.volume / 1000) * material.partDensityGCm3, 0);
+            const items = pids
+              .map((pid) => `<li><span class="box"></span>${thumb(pid)} ${esc(byId.get(pid)?.name ?? pid)} × ${groups.get(pid)!.count}</li>`)
+              .join("");
+            return `<section class="order"><h3>${key ? esc(key) : "ללא מספר הזמנה"} · ${HE.parts(count)} · ${n0(grams)} ג׳</h3><ul class="olist">${items}</ul></section>`;
+          })
+          .join("")
+      : "";
+
+  const cages = (ctx.result?.cages ?? []).filter((c) => groups.has(c.cageId));
+  const cageBlock =
+    cages.length > 0
+      ? `<h2>תכולת הכלובים</h2><table><tr><th>כלוב</th><th>תכולה</th></tr>${cages
+          .map(
+            (c) =>
+              `<tr><td>${esc(c.name)}</td><td>${c.contents
+                .map((x) => `${x.count}× ${esc(byId.get(x.partId)?.name ?? x.partId)}${byId.get(x.partId)?.orderRef ? ` (${esc(byId.get(x.partId)!.orderRef!)})` : ""}`)
+                .join(", ")}</td></tr>`
+          )
+          .join("")}</table>`
+      : "";
+
+  const first = build.index === 0;
+  const planSummary =
+    first && ctx.result && ctx.result.builds.length > 1
+      ? `<h2>סיכום התוכנית</h2><table><tr><th>עוגה</th><th>חלקים</th><th>גובה (מ״מ)</th><th>צפיפות</th><th>הדפסה (ש׳)</th><th>קירור (ש׳)</th></tr>${ctx.result.builds
+          .map((b) => {
+            const bq = buildQuantities(b.fusedVolumeMm3, b.heightMm, machine, material);
+            return `<tr><td>${esc(buildId(ctx.jobName, b.index))}</td><td>${b.placements.length}</td><td>${n0(b.heightMm)}</td><td>${n1(b.densityPct)}%</td><td>${n1(bq.printHours)}</td><td>${n1(bq.coolingHours)}</td></tr>`;
+          })
+          .join("")}</table>`
+      : "";
   const unplaced =
-    ctx.result && ctx.result.unplaced.length > 0 && build.index === 0
+    ctx.result && ctx.result.unplaced.length > 0 && first
       ? `<h2>חלקים שלא שובצו</h2><table><tr><th>חלק</th><th>כמות</th><th>סיבה</th></tr>${ctx.result.unplaced
           .map((u) => `<tr><td>${esc(byId.get(u.partId)?.name ?? u.partId)}</td><td>${u.count}</td><td>${esc(u.reasonHe)}</td></tr>`)
           .join("")}</table>`
@@ -148,46 +255,56 @@ export function buildReportHtml(build: BuildResult, ctx: ReportContext): string 
     warn.push(`נמצאו ${build.spacingViolations.length} זוגות חלקים קרובים מהמרחק המינימלי.`);
   }
   if (build.interlocked.length > 0) {
-    warn.push(`${build.interlocked.length} חלקים לכודים בתוך חלק אחר או שלובים בו, ולא ניתן יהיה להפריד אותם אחרי ההדפסה.`);
+    warn.push(`${HE.parts(build.interlocked.length)} לכודים בתוך חלק אחר או שלובים בו, ולא ניתן יהיה להפריד אותם אחרי ההדפסה.`);
   }
   const costNote =
     cost.cost === null
       ? `<p class="note">לא הוזנו כל המחירים (${cost.missingHe.map(esc).join(", ")}), ולכן מוצגות כמויות בלבד.</p>`
-      : `<p>עלות: ${money(cost.cost)} · מחיר כולל מרווח: ${money(cost.price)}</p>`;
+      : `<p>עלות העוגה: ${money(cost.cost)} · מחיר כולל תוספת: ${money(cost.price)}</p>`;
+  const blank = (label: string): string => `<div class="blank"><span>${label}</span><i></i></div>`;
 
-  return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>${esc(ctx.title)} · עוגה ${build.index + 1}</title>
+  return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>${esc(id)}</title>
 <style>
 body{font-family:system-ui,Arial,sans-serif;margin:24px;color:#0f172a;font-size:13px}
 h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:22px 0 8px;border-bottom:1px solid #cbd5e1;padding-bottom:4px}h3{font-size:13px;margin:0 0 6px}
-table{border-collapse:collapse;width:100%}th,td{border:1px solid #cbd5e1;padding:4px 8px;text-align:right}th{background:#f1f5f9}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid #cbd5e1;padding:4px 8px;text-align:right;vertical-align:middle}th{background:#f1f5f9}
 .kpi{display:flex;flex-wrap:wrap;gap:10px}.kpi div{border:1px solid #cbd5e1;border-radius:6px;padding:8px 12px;min-width:120px}
 .kpi b{display:block;font-size:17px}.note{color:#64748b}.warn{background:#fff7ed;border:1px solid #fdba74;padding:8px 12px;border-radius:6px}
 .sw{display:inline-block;width:10px;height:10px;margin-inline-end:6px;border:1px solid #334155}
-.band{break-inside:avoid;margin-bottom:16px}.bandrow{display:flex;gap:16px;align-items:flex-start}.map{flex:none}
+.pic{width:52px;text-align:center}.tick{width:34px}
+.blanks{display:flex;flex-wrap:wrap;gap:8px 24px;margin:10px 0}.blank{display:flex;align-items:flex-end;gap:6px}.blank i{display:inline-block;width:130px;border-bottom:1px solid #475569;height:18px}
+.band,.order{break-inside:avoid;margin-bottom:16px}.bandrow{display:flex;gap:16px;align-items:flex-start}.map{flex:none}
 .plist{columns:2;margin:0;padding-inline-start:18px;font-size:12px}
-@media print{body{margin:10mm}.band{page-break-inside:avoid}}
+.olist{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 22px}.olist li{display:flex;align-items:center;gap:6px}
+.box{display:inline-block;width:14px;height:14px;border:1.5px solid #334155}
+@media print{body{margin:10mm}.band,.order{page-break-inside:avoid}}
 </style></head><body>
-<h1>${esc(ctx.title)} · עוגה ${build.index + 1}</h1>
+<h1>${esc(ctx.title)} · ${esc(id)}</h1>
 <p class="note">${esc(machine.nameHe)} · ${esc(material.nameHe)}${ctx.dateHe ? " · " + esc(ctx.dateHe) : ""}</p>
+<div class="blanks">${blank("מפעיל")}${blank("אצוות אבקה / יחס רענון")}${blank("שעת התחלה")}${blank("שעת סיום")}${blank("אושר לפירוק")}</div>
 <div class="kpi">
 <div>חלקים<b>${build.placements.length}</b></div>
 <div>צפיפות (נפח החלקים מתוך התא המלא)<b>${n1(build.densityPct)}%</b></div>
 <div>גובה<b>${n0(build.heightMm)} מ״מ</b></div>
 <div>זמן הדפסה (הערכה)<b>${n1(q.printHours)} ש׳</b></div>
-<div>קירור (הערכה)<b>${n1(q.coolingHours)} ש׳</b></div>
-<div>חומר מותך<b>${n0(q.fusedGrams)} ג׳</b></div>
-<div>אבקה טרייה נדרשת<b>${n0(q.freshPowderGrams)} ג׳</b></div>
+<div>קירור טבעי מינימלי (הערכה)<b>${n1(q.coolingHours)} ש׳</b></div>
+<div>משקל החלקים<b>${n0(q.fusedGrams)} ג׳</b></div>
+<div>אבקה להעמסה (סה״כ)<b>${n1(q.loadedPowderGrams / 1000)} ק״ג</b></div>
+<div>אבקה טרייה נצרכת<b>${n1(q.freshPowderGrams / 1000)} ק״ג</b></div>
 </div>
 ${warn.map((wn) => `<p class="warn">${esc(wn)}</p>`).join("")}
 ${costNote}
-<p class="note">מרחק מינימלי ${settings.spacingMm} מ״מ · שוליים ${settings.marginSideMm}/${settings.marginBottomMm}/${settings.marginTopMm} מ״מ (צד/תחתית/עליון) · רשת חיפוש ${settings.voxelMm} מ״מ. זמני ההדפסה והקירור הם הערכות.</p>
+<p class="note">מרחק מינימלי ${settings.spacingMm} מ״מ · שוליים ${settings.marginSideMm}/${settings.marginBottomMm}/${settings.marginTopMm} מ״מ (צד/תחתית/עליון) · רזולוציית קינון ${settings.voxelMm} מ״מ. זמני ההדפסה והקירור הם הערכות.</p>
+${planSummary}
 <h2>שטח חתך מותך לפי גובה</h2>
 ${areaChart(build, chamberArea)}
 <h2>חלקים בעוגה</h2>
-<table><tr><th>חלק</th><th>הזמנה</th><th>כמות</th><th>משקל (ג׳)</th><th>חלק יחסי בעוגה</th><th>מחיר</th></tr>${rows}</table>
+<table><tr><th></th><th>חלק</th><th>מידות (מ״מ)</th><th>הזמנה</th><th>בעוגה זו</th><th>משקל (ג׳)</th><th>חלק יחסי</th><th>מחיר</th><th>נספר</th></tr>${rows}</table>
+${cageBlock}
+${orderBlocks}
 ${unplaced}
-<h2>מפת פירוק</h2>
+<h2>מפת פריקה</h2>
 <p class="note">מבט מלמעלה, מהשכבה העליונה כלפי מטה. כל חלק מופיע ברצועה שבה נמצא הקצה העליון שלו. המספרים תואמים לעמודת index בקובץ המיקומים.</p>
-${unpackMap(build, parts, machine, 40)}
+${unpackMap(build, ctx, colorOf, 40)}
 </body></html>`;
 }
