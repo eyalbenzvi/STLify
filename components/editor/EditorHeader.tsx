@@ -172,30 +172,41 @@ export function EditorHeader({
       </div>
 
       <div className="ms-auto flex flex-wrap items-center gap-1.5">
-        <FilePickerButton
-          labelHe="ייבוא מודל"
-          accept=".stl,.3mf,.obj,.easm,.eprt,.edrw"
-          ariaLabel="קובץ מודל"
-          onFile={onMeshFile}
-        />
-        <FilePickerButton
-          labelHe="ייבוא SVG"
-          accept=".svg"
-          ariaLabel="קובץ SVG"
-          onFile={onSvgFile}
-        />
-        <FilePickerButton
-          labelHe="ייבוא תמונה"
-          accept={IMAGE_INPUT_ACCEPT}
-          ariaLabel="קובץ תמונה"
-          onFile={onImageFile}
-        />
-        <FilePickerButton
-          labelHe="טעינת עיצוב"
-          accept={`.json,${DESIGN_FILE_EXTENSION}`}
-          ariaLabel="קובץ עיצוב"
-          onFile={onDesignFile}
-        />
+        {/* The four ways in are one group, not four toolbar buttons of the
+            same weight as "export". Each keeps its own picker and name. */}
+        <div
+          role="group"
+          aria-label="ייבוא"
+          className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1"
+        >
+          <span className="px-1 text-[11px] text-slate-400" aria-hidden>
+            ייבוא
+          </span>
+          <FilePickerButton
+            labelHe="ייבוא מודל"
+            accept=".stl,.3mf,.obj,.easm,.eprt,.edrw"
+            ariaLabel="קובץ מודל"
+            onFile={onMeshFile}
+          />
+          <FilePickerButton
+            labelHe="ייבוא SVG"
+            accept=".svg"
+            ariaLabel="קובץ SVG"
+            onFile={onSvgFile}
+          />
+          <FilePickerButton
+            labelHe="ייבוא תמונה"
+            accept={IMAGE_INPUT_ACCEPT}
+            ariaLabel="קובץ תמונה"
+            onFile={onImageFile}
+          />
+          <FilePickerButton
+            labelHe="טעינת עיצוב"
+            accept={`.json,${DESIGN_FILE_EXTENSION}`}
+            ariaLabel="קובץ עיצוב"
+            onFile={onDesignFile}
+          />
+        </div>
         <button
           type="button"
           className={TOOLBAR_BUTTON_CLASS}

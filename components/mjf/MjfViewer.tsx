@@ -13,7 +13,7 @@
  */
 
 import { Canvas, useThree } from "@react-three/fiber";
-import { OrbitControls } from "@react-three/drei";
+import { GizmoHelper, GizmoViewport, OrbitControls } from "@react-three/drei";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import type { MeshData } from "@/lib/geometry/meshData";
@@ -50,6 +50,11 @@ export interface MjfViewerProps {
    * outward normal in the part's coordinates. Turns the cursor into a crosshair.
    */
   onPick?: (point: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }) => void;
+  /**
+   * Draw an X/Y/Z triad in the corner. Screens that name sides by axis
+   * ("−X", "from below") are guesswork without it.
+   */
+  showAxes?: boolean;
   /** What the camera frames. */
   frame: "part" | "chamber";
   /** Changes whenever the camera should re-frame. */
@@ -320,6 +325,11 @@ export function MjfViewer(props: MjfViewerProps) {
       )}
       {instances?.map((g) => <InstancedPart key={g.key} group={g} plane={plane} />)}
       <OrbitControls makeDefault enableDamping={false} />
+      {props.showAxes && (
+        <GizmoHelper alignment="top-left" margin={[64, 64]}>
+          <GizmoViewport axisColors={["#dc2626", "#16a34a", "#2563eb"]} labelColor="#ffffff" />
+        </GizmoHelper>
+      )}
       <Framing center={center} radius={radius} frameKey={props.frameKey} />
     </Canvas>
   );

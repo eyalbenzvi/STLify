@@ -23,7 +23,16 @@ export interface PoolPart {
   orientation: OrientationMode;
   sameOrientation: boolean;
   orderRef: string;
-  check: { errors: number; warns: number; maxSectionMm: number } | "pending" | "failed";
+  check:
+    | {
+        errors: number;
+        warns: number;
+        maxSectionMm: number;
+        /** What was found, so the list can say more than a count. */
+        findings?: { severity: "error" | "warn" | "info"; titleHe: string }[];
+      }
+    | "pending"
+    | "failed";
 }
 
 export interface Derived {

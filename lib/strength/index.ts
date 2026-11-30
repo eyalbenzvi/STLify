@@ -21,6 +21,7 @@ export {
   SCENARIO_PRESETS,
   ScenarioError,
   buildBoundaryConditions,
+  describeScenarioHe,
   dropEquivalentG,
   getScenarioPreset,
   gridMassTonne,
@@ -37,4 +38,11 @@ export {
   type StrengthScenario,
   type StrengthScenarioKind,
 } from "./scenarios";
-export { runStrengthAnalysis, type StrengthOptions, type StrengthResult } from "./analyze";
+export {
+  previewRegions,
+  runStrengthAnalysis,
+  type RegionPreview,
+  type StrengthOptions,
+  type StrengthReliability,
+  type StrengthResult,
+} from "./analyze";

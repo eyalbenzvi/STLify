@@ -8,7 +8,7 @@
  */
 
 import { AppNav } from "@/components/ui/AppNav";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 export interface StepDef {
   id: string;
@@ -28,9 +28,58 @@ export function ModuleShell(props: {
   panel: ReactNode;
   view: ReactNode;
   summary: ReactNode;
+  /**
+   * Files dropped ANYWHERE on the screen. Without this, a file dropped on
+   * the big empty area — the natural target — makes the browser navigate to
+   * it, and the work in progress is gone.
+   */
+  onDropFiles?: (files: File[]) => void;
 }) {
+  const [dragging, setDragging] = useState(false);
+  const onDropFiles = props.onDropFiles;
+  useEffect(() => {
+    if (!onDropFiles) return;
+    let depth = 0;
+    const hasFiles = (e: DragEvent): boolean => !!e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+    const enter = (e: DragEvent): void => {
+      if (!hasFiles(e)) return;
+      depth++;
+      setDragging(true);
+    };
+    const over = (e: DragEvent): void => {
+      if (hasFiles(e)) e.preventDefault();
+    };
+    const leave = (e: DragEvent): void => {
+      if (!hasFiles(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setDragging(false);
+    };
+    const drop = (e: DragEvent): void => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      setDragging(false);
+      const files = [...(e.dataTransfer?.files ?? [])];
+      if (files.length) onDropFiles(files);
+    };
+    window.addEventListener("dragenter", enter);
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragenter", enter);
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+    };
+  }, [onDropFiles]);
   return (
     <div className="flex h-dvh flex-col bg-slate-100 text-slate-800">
+      {dragging && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-blue-600/15" data-testid="drop-overlay">
+          <p className="rounded-xl border-2 border-dashed border-blue-500 bg-white px-10 py-8 text-lg font-bold text-blue-700 shadow-lg">שחררו כאן</p>
+        </div>
+      )}
       <header className="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-4 py-2 shadow-sm">
         <AppNav current={props.current} />
         <h1 className="text-sm text-slate-500">{props.titleHe}</h1>
@@ -348,22 +397,20 @@ export function DropZone(props: {
   multiple?: boolean;
   onFiles: (files: File[]) => void;
   testId?: string;
+  /** File types the picker offers (default: STL only). */
+  accept?: string;
+  /** One-line form, for when the list below it is what matters. */
+  compact?: boolean;
 }) {
   return (
     <label
-      className="flex cursor-pointer flex-col items-center gap-2 rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 p-6 text-center hover:border-blue-400 hover:bg-blue-50"
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
-        e.preventDefault();
-        const files = [...e.dataTransfer.files];
-        if (files.length) props.onFiles(files);
-      }}
+      className={`flex cursor-pointer flex-col items-center gap-2 rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 text-center hover:border-blue-400 hover:bg-blue-50 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-200 ${props.compact ? "p-3" : "p-6"}`}
     >
       <span className="text-sm font-bold text-slate-700">{props.titleHe}</span>
-      <span className="text-xs text-slate-500">{props.hintHe}</span>
+      {!props.compact && <span className="text-xs text-slate-500">{props.hintHe}</span>}
       <input
         type="file"
-        accept=".stl,model/stl"
+        accept={props.accept ?? ".stl,model/stl"}
         multiple={props.multiple}
         className="sr-only"
         data-testid={props.testId}

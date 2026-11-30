@@ -274,8 +274,8 @@ export type DrainSide = "z-" | "z+" | "x-" | "x+" | "y-" | "y+";
 
 /** Where a hole can be drilled from, in the order they are offered. */
 export const DRAIN_SIDES: { id: DrainSide; labelHe: string; direction: { x: number; y: number; z: number } }[] = [
-  { id: "z-", labelHe: "מלמטה", direction: { x: 0, y: 0, z: -1 } },
-  { id: "z+", labelHe: "מלמעלה", direction: { x: 0, y: 0, z: 1 } },
+  { id: "z-", labelHe: "מלמטה (‎−Z)", direction: { x: 0, y: 0, z: -1 } },
+  { id: "z+", labelHe: "מלמעלה (‎+Z)", direction: { x: 0, y: 0, z: 1 } },
   { id: "x-", labelHe: "משמאל (‎−X)", direction: { x: -1, y: 0, z: 0 } },
   { id: "x+", labelHe: "מימין (‎+X)", direction: { x: 1, y: 0, z: 0 } },
   { id: "y-", labelHe: "מלפנים (‎−Y)", direction: { x: 0, y: -1, z: 0 } },

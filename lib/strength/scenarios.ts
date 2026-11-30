@@ -67,6 +67,11 @@ export type StrengthScenario =
       /** The side that hits the ground. */
       impactSide: BoxSide;
       dropHeightM: number;
+      /**
+       * Mass the part carries when it falls (contents of a housing, a
+       * mounted device), grams. It adds to the energy the part must absorb.
+       */
+      extraMassGrams?: number;
     };
 
 export type StrengthScenarioKind = StrengthScenario["kind"];
@@ -123,6 +128,11 @@ export interface SideRegion {
   bandVoxels: number;
   /** Area of the band projected onto the side's plane, mm². */
   projectedAreaMm2: number;
+  /**
+   * Projected area as a share of the side's whole bounding-box rectangle,
+   * 0..1. Small means the band only catches a protruding tip.
+   */
+  silhouetteFraction: number;
   /** Mean position of the region's nodes, mm. */
   centroid: FeaVec3;
 }
@@ -146,6 +156,7 @@ export function sideRegion(grid: VoxelGrid, side: BoxSide, options: RegionOption
     voxelCount: 0,
     bandVoxels: 0,
     projectedAreaMm2: 0,
+    silhouetteFraction: 0,
     centroid: { x: 0, y: 0, z: 0 },
   };
   if (!bounds) return empty;
@@ -198,6 +209,8 @@ export function sideRegion(grid: VoxelGrid, side: BoxSide, options: RegionOption
     voxelCount,
     bandVoxels: band,
     projectedAreaMm2: columnCount * h * h,
+    silhouetteFraction:
+      columnCount / ((bounds.max[u] - bounds.min[u] + 1) * (bounds.max[w] - bounds.min[w] + 1)),
     centroid:
       nodeCount === 0
         ? { x: 0, y: 0, z: 0 }
@@ -219,6 +232,13 @@ export interface ScenarioBoundaryConditions {
   loadVoxels: Uint8Array | null;
   /** Sum of applied nodal forces, N. */
   totalForceN: FeaVec3;
+  /** Projected area of the fixture band on its side, mm². */
+  fixedAreaMm2: number;
+  /** Projected area of the load band on its side, mm² (0 without one). */
+  loadAreaMm2: number;
+  /** Share of each side's bounding rectangle the band covers, 0..1. */
+  fixedSilhouetteFraction: number;
+  loadSilhouetteFraction: number;
 }
 
 /** Hebrew-message error for a scenario that cannot be applied to this part. */
@@ -249,6 +269,10 @@ export function buildBoundaryConditions(
     fixedVoxels: fixed.voxels,
     loadVoxels: null,
     totalForceN: { x: 0, y: 0, z: 0 },
+    fixedAreaMm2: fixed.projectedAreaMm2,
+    loadAreaMm2: 0,
+    fixedSilhouetteFraction: fixed.silhouetteFraction,
+    loadSilhouetteFraction: 0,
   };
 
   if (scenario.kind === "gravity") {
@@ -325,7 +349,14 @@ export function buildBoundaryConditions(
       forces[n * 3 + w] = c * ru;
     });
   }
-  return { ...base, nodalForces: forces, loadVoxels: load.voxels, totalForceN: total };
+  return {
+    ...base,
+    nodalForces: forces,
+    loadVoxels: load.voxels,
+    totalForceN: total,
+    loadAreaMm2: load.projectedAreaMm2,
+    loadSilhouetteFraction: load.silhouetteFraction,
+  };
 }
 
 /**
@@ -349,6 +380,41 @@ export function gridMassTonne(grid: VoxelGrid, densityGCm3: number, mask?: Uint8
   const src = mask ?? grid.data;
   for (let i = 0; i < src.length; i++) count += src[i];
   return count * grid.voxelMm ** 3 * densityGCm3 * G_CM3_TO_TONNE_MM3;
+}
+
+/** The side's Hebrew name without the axis in brackets. */
+function plainSideHe(side: BoxSide): string {
+  return BOX_SIDE_LABELS_HE[side].replace(/\s*\(.*\)\s*$/, "");
+}
+
+function trimNumber(value: number): string {
+  const rounded = Math.abs(value) >= 100 ? Math.round(value) : Math.round(value * 100) / 100;
+  return String(rounded);
+}
+
+/**
+ * The scenario as the opening of a Hebrew sentence, e.g. "בכפיפה של 50
+ * ניוטון, קיבוע בצד שמאל". A verdict that does not name the load it was
+ * computed for gets quoted for a different one.
+ */
+export function describeScenarioHe(scenario: StrengthScenario): string {
+  if (scenario.kind === "drop") {
+    const carried = scenario.extraMassGrams ? ` עם ${trimNumber(scenario.extraMassGrams)} ג׳ נוספים` : "";
+    return `בנפילה מגובה ${trimNumber(scenario.dropHeightM)} מ׳${carried}, פגיעה ב${plainSideHe(scenario.impactSide)}`;
+  }
+  const held = `קיבוע ב${plainSideHe(scenario.fixedSide)}`;
+  if (scenario.kind === "gravity") {
+    const g = scenario.gMultiplier === 1 ? "במשקל עצמי" : `במשקל עצמי כפול ${trimNumber(scenario.gMultiplier)}`;
+    return `${g} לכיוון ${plainSideHe(scenario.directionSide)}, ${held}`;
+  }
+  if (scenario.kind === "torque") return `בפיתול של ${trimNumber(Math.abs(scenario.torqueNmm))} ניוטון·מ״מ, ${held}`;
+  if (scenario.kind === "pressure") return `בלחץ של ${trimNumber(scenario.pressureMpa)} MPa, ${held}`;
+  const f = scenario.forceN;
+  const magnitude = Math.hypot(f.x, f.y, f.z);
+  const out = sideOutward(scenario.loadSide);
+  const along = magnitude > 0 ? (f.x * out.x + f.y * out.y + f.z * out.z) / magnitude : 0;
+  const kind = along > 0.9 ? "במתיחה" : along < -0.9 ? "בלחיצה" : "בכפיפה";
+  return `${kind} של ${trimNumber(magnitude)} ניוטון, ${held}`;
 }
 
 export interface ScenarioPreset {
@@ -435,7 +501,7 @@ export const SCENARIO_PRESETS: ScenarioPreset[] = [
     id: "pressure",
     kind: "pressure",
     nameHe: "לחץ",
-    descriptionHe: "צד אחד מקובע, ולחץ אחיד פועל על הצד הנגדי",
+    descriptionHe: "לחץ אחיד על הרצועה הקיצונית בצד שנבחר (לא על כל המשטח)",
     magnitudeLabelHe: "לחץ",
     unitHe: "MPa",
     defaultMagnitude: 0.1,
@@ -448,7 +514,8 @@ export const SCENARIO_PRESETS: ScenarioPreset[] = [
     id: "gravity",
     kind: "gravity",
     nameHe: "משקל עצמי",
-    descriptionHe: "צד אחד מקובע, והחלק נושא את משקלו (אפשר להכפיל לתאוצה)",
+    // `sides.loadSide` is the DIRECTION gravity pulls in, not a loaded face.
+    descriptionHe: "צד אחד מקובע, והחלק נושא את משקלו בכיוון שנבחר",
     magnitudeLabelHe: "מכפיל כובד",
     unitHe: "g",
     defaultMagnitude: 1,

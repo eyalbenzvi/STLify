@@ -14,7 +14,7 @@ import { repairMesh, type RepairStageReport } from "@/lib/geometry/repair/diagno
 import { nestWithCages } from "@/lib/nesting/cages";
 import { nestBuilds } from "@/lib/nesting/engine";
 import type { NestPart, NestResult } from "@/lib/nesting/types";
-import { runStrengthAnalysis, type StrengthResult, type StrengthScenario } from "@/lib/strength";
+import { previewRegions, runStrengthAnalysis, type RegionPreview, type StrengthResult, type StrengthScenario } from "@/lib/strength";
 import { voxelizeMesh } from "@/lib/voxel/voxelize";
 import { checkPart, type PartReport } from "./checks";
 import {
@@ -76,6 +76,11 @@ export interface MjfJobMap {
       requiredSafetyFactor: number;
     };
     output: StrengthResult;
+  };
+  /** Which faces a scenario would hold and load, without solving. */
+  regions: {
+    input: { mesh: MeshData; scenario: StrengthScenario; maxElements: number };
+    output: RegionPreview;
   };
   nest: {
     input: {
@@ -168,6 +173,11 @@ const handlers: { [N in MjfJobName]: Handler<N> } = {
       onProgress: (f: number) => ctx.onProgress(0.1 + f * 0.9, "פותר את מודל החוזק"),
       shouldCancel: ctx.isCancelled,
     });
+  },
+
+  async regions(input, ctx) {
+    ctx.onProgress(0.3, "מאתר את אזורי הקיבוע והעומס");
+    return previewRegions(input.mesh, input.scenario, { maxElements: input.maxElements });
   },
 
   async nest(input, ctx) {

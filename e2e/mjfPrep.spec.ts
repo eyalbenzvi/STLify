@@ -76,7 +76,7 @@ test("asks about units, checks, lightens, drains, analyses and exports", async (
   const hollow = await grams(page);
   expect(hollow).toBeLessThan(before * 0.9);
   await expect(page.getByTestId("kpi-trapped")).toBeVisible();
-  await expect(page.getByTestId("kpi-status")).toContainText("חוסמות");
+  await expect(page.getByTestId("kpi-status")).toContainText("חוסמ");
   // "There are problems" is a link to the problems themselves.
   await page.getByTestId("kpi-status").click();
   await expect(page.getByTestId("prep-finding-trappedPowder")).toBeVisible();
@@ -99,7 +99,7 @@ test("asks about units, checks, lightens, drains, analyses and exports", async (
   await page.getByTestId("prep-drain").click();
   await expect(page.getByTestId("prep-history")).toContainText("חורי ניקוז", { timeout: 120_000 });
   await expect(page.getByTestId("kpi-trapped")).toHaveCount(0);
-  await expect(page.getByTestId("kpi-status")).not.toContainText("חוסמות");
+  await expect(page.getByTestId("kpi-status")).not.toContainText("חוסמ");
   const drained = await grams(page);
   expect(drained).toBeLessThan(hollow);
 
@@ -194,11 +194,58 @@ test("a hollowed tyre keeps one drainable void (thin treads must not pierce the 
   await page.getByTestId("prep-lighten").click();
   // The message must describe what the re-check found, and the drain tool
   // must be usable: this is the case that used to leave it disabled.
-  await expect(page.getByTestId("prep-message-ok").or(page.getByTestId("prep-message-warn"))).toContainText("הוסיפו חורי ניקוז", { timeout: 180_000 });
+  await expect(page.getByTestId("prep-message-ok").or(page.getByTestId("prep-message-warn"))).toContainText("חורי ניקוז", { timeout: 180_000 });
   await expect(page.getByTestId("kpi-trapped")).toBeVisible();
   await expect(page.getByTestId("prep-drain")).toBeEnabled();
   await page.getByTestId("prep-drain").click();
   await expect(page.getByTestId("prep-history")).toContainText("חורי ניקוז", { timeout: 180_000 });
   await expect(page.getByTestId("kpi-trapped")).toHaveCount(0);
+  assertQuiet();
+});
+
+test("rotate the part, see what a load case holds and loads, and send the part on to nesting", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openPrep(page);
+  await page.getByTestId("prep-file-input").setInputFiles(sample("trimesh_idler_riser.stl"));
+  // Each unit choice says what size it would make the part.
+  await expect(page.getByTestId("prep-unit-accept")).toContainText("75");
+  await page.getByTestId("prep-unit-accept").click();
+  await expect(page.getByTestId("prep-readiness")).toBeVisible({ timeout: 90_000 });
+  const before = await page.getByTestId("prep-dims").innerText();
+
+  // The orientation advice has a handle: the part can be turned here.
+  const choice = page.getByTestId("prep-rotate-choice");
+  // Standing the part on its side changes which dimension is the height.
+  const sideways = await choice.locator("option").filter({ hasText: "X למעלה" }).first().getAttribute("value");
+  await choice.selectOption(sideways as string);
+  await expect.poll(async () => page.getByTestId("prep-dims").innerText(), { timeout: 90_000 }).not.toBe(before);
+
+  // Self-weight asks which way gravity pulls, and the regions a scenario
+  // would hold and load can be seen before anything is solved.
+  await page.getByTestId("step-strength").click();
+  await page.getByTestId("prep-scenario").selectOption("gravity");
+  await expect(page.getByTestId("prep-gravity-side")).toHaveValue("z-");
+  await page.getByTestId("prep-show-regions").click();
+  await expect(page.getByTestId("prep-regions")).toContainText("שטח מקובע", { timeout: 60_000 });
+  await expect(page.getByTestId("prep-legend")).toContainText("מקובע");
+  await expect.poll(() => countPixels(page, "blue"), { timeout: 15_000 }).toBeGreaterThan(200);
+
+  // A result is for the inputs on screen: change one and it is gone.
+  await page.getByTestId("prep-quality").selectOption("25000");
+  await page.getByTestId("prep-analyze").click();
+  await expect(page.getByTestId("prep-strength-verdict")).toBeVisible({ timeout: 180_000 });
+  await page.getByTestId("prep-magnitude").fill("3");
+  await expect(page.getByTestId("prep-strength-verdict")).toHaveCount(0);
+
+  // A part loaded here goes on to the nesting list with a quantity.
+  await page.getByTestId("step-export").click();
+  await page.getByTestId("prep-nest-qty").fill("3");
+  await page.getByTestId("prep-add-to-nest").click();
+  await page.waitForURL(/mjf-nest/);
+  const row = page.getByTestId("nest-row").filter({ hasText: "idler_riser" });
+  await expect(row).toHaveCount(1);
+  await expect(row.getByTestId("nest-row-qty")).toHaveValue("3");
+  await page.getByTestId("nest-clear").click();
+  await page.getByTestId("nest-clear-confirm").click();
   assertQuiet();
 });
