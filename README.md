@@ -84,6 +84,11 @@ measured and what was left out.
 npm run nest -- --dir parts/ --csv quantities.csv --out builds/
 ```
 
+`docs/EXPERT-REVIEW.md` records a six-reviewer pass over the whole app (UX,
+print workflow, mechanical, industrial, MJF process, materials): what each
+recommended, how the recommendations were merged and ranked, which were
+implemented and which were not.
+
 Honest limits: nothing here has been verified against HP SmartStream 3D
 Build Manager, Materialise Magics or a real print — the 3MF files round-trip
 through this app's own importer and that is all that is known. Strength

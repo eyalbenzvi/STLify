@@ -52,11 +52,15 @@ export function ExportDialog({
   });
   const suggestedName = useMemo(() => {
     const template = PRODUCT_TEMPLATES.find((t) => t.id === document.templateId);
-    const base = (template?.nameHe ?? document.layers[0]?.name ?? "design")
+    const raw = (template?.id ?? document.layers[0]?.name ?? "design")
       .trim()
       .replace(/[\\/:*?"<>|]+/g, "")
       .replace(/\s+/g, "-");
-    return `${base || "design"}-${today}`;
+    // ASCII only for the SUGGESTED name: a Hebrew default came out of the
+    // browser as a file called "download" with no extension. A name the
+    // user types is still used as typed.
+    const base = /^[\x21-\x7e]+$/.test(raw) ? raw : "design";
+    return `${base}-${today}`;
   }, [document.templateId, document.layers, today]);
   const fileName = typedName ?? suggestedName;
   // The tick is remembered together with the warnings it was given for, so
