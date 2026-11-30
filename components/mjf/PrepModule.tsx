@@ -17,6 +17,7 @@ import { StlImportError } from "@/lib/import/stl";
 import type { Finding, PartReport } from "@/lib/mjf/checks";
 import { runMjfJob, MjfJobCancelled, type MjfJobHandle } from "@/lib/mjf/client";
 import { standalonePartEstimate } from "@/lib/mjf/cost";
+import { adviseOrientation } from "@/lib/mjf/orientationAdvice";
 import {
   DEFAULT_DESIGN_RULES,
   DEFAULT_PREP,
@@ -341,6 +342,7 @@ export function PrepModule() {
     [overlay, report, strength, material.strengthMpa]
   );
 
+  const orientation = useMemo(() => (mesh ? adviseOrientation(mesh) : null), [mesh]);
   const original = history[0] ?? null;
   const estimate = report
     ? standalonePartEstimate(
@@ -485,6 +487,13 @@ export function PrepModule() {
               <dt className="text-slate-500">משולשים</dt>
               <dd>{report.triangleCount.toLocaleString("en-US")}</dd>
             </dl>
+            {orientation && (
+              <div className="rounded-md border border-slate-200 p-3 text-sm" data-testid="prep-orientation">
+                <p className="font-bold text-slate-700">כיוון הדפסה מומלץ: {orientation[0].labelHe}</p>
+                <p className="mt-1 text-slate-600">{orientation[0].reasonsHe.join(" · ")}</p>
+                <p className="mt-1 text-xs text-slate-400">המלצה לפי גובה בנייה, מדרגות שכבה ומשטחים עליונים. הקינון רשאי לבחור כיוון אחר אם לא ננעל.</p>
+              </div>
+            )}
             <PrimaryButton onClick={() => setStep("improve")} testId="prep-to-improve">
               המשך לשיפור החלק
             </PrimaryButton>

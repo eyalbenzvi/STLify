@@ -240,9 +240,38 @@ describe("nestBuilds", () => {
     expect(allowed.placed).toBe(2);
     expect(inside(allowed)).toBe(true);
     expect(allowed.builds[0].spacingViolations).toHaveLength(0);
+    // Sitting in an open hole, the plug lifts straight out: not interlocked.
+    expect(allowed.builds[0].interlocked).toHaveLength(0);
     const forbidden = await nestBuilds(parts, tight, settings({ voxelMm: 2, maxDensityPct: 100, allowNestingInside: false }), {}, { maxIterations: 1, maxBuilds: 1 });
     expect(forbidden.placed).toBe(1);
     expect(forbidden.unplaced[0].partId).toBe("plug");
+  });
+
+  it("flags a part sealed inside another part's cavity", async () => {
+    // A box with one small window: the ball inside can never come out.
+    const shell = mergeMeshes([
+      boxMesh(60, 60, 4),
+      boxMesh(60, 60, 4, [0, 0, 56]),
+      boxMesh(4, 60, 52, [0, 0, 4]),
+      boxMesh(4, 60, 52, [56, 0, 4]),
+      boxMesh(52, 4, 52, [4, 0, 4]),
+      boxMesh(52, 4, 52, [4, 56, 4]),
+    ]);
+    const tight = { ...machine, buildVolumeMm: { x: 70, y: 70, z: 70 } };
+    const result = await nestBuilds(
+      [
+        part("shell", [0, 0, 0], { mesh: shell, orientation: "locked", volumeMm3: 60 ** 3 - 52 ** 3 }),
+        part("ball", [16, 16, 16], { orientation: "locked" }),
+      ],
+      tight,
+      settings({ voxelMm: 2, maxDensityPct: 100 }),
+      {},
+      { maxIterations: 1, maxBuilds: 1 }
+    );
+    expect(result.placed).toBe(2);
+    expect(result.builds[0].interlocked).toEqual([
+      { part: { partId: "ball", instance: 0 }, heldBy: { partId: "shell", instance: 0 } },
+    ]);
   });
 
   it("reports the layer area profile and both density figures", async () => {

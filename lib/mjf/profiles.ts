@@ -183,6 +183,10 @@ export interface MjfNestSettings {
   cageMaxPartMm: number;
   /** Whether small parts are caged at all. */
   useCages: boolean;
+  /** Largest inner edge of one cage, mm. */
+  cageInnerMm: number;
+  /** Thickness of the cage bars, mm. */
+  cageBarMm: number;
   /** Allow a part inside another part's concavity. */
   allowNestingInside: boolean;
   /** Seed for the deterministic search. */
@@ -205,6 +209,8 @@ export const DEFAULT_NEST_SETTINGS: MjfNestSettings = {
   timeBudgetSec: 60,
   cageMaxPartMm: 15,
   useCages: false,
+  cageInnerMm: 60,
+  cageBarMm: 1.5,
   allowNestingInside: true,
   seed: 1,
 };

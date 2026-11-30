@@ -111,7 +111,7 @@ class ShapeCache {
         voxelMm: this.settings.voxelMm,
         spacingMm: p.spacingMm,
         extraKeepOutMm: p.massive ? this.settings.massiveSpacingMm : 0,
-        fillConcavities: !this.settings.allowNestingInside,
+        fillConcavities: !this.settings.allowNestingInside || p.part.solidEnvelope === true,
         extraHaloVoxels: extraHalo,
         volumeMm3: p.volumeMm3,
       });
@@ -410,6 +410,64 @@ function toPlacement(rec: PlacedRecord, frame: Frame): Placement {
   };
 }
 
+/**
+ * Find parts that cannot be separated from a neighbour.
+ *
+ * Nesting inside concavities is what makes a voxel packer dense, and it is
+ * also how a pin ends up through a ring. For every pair whose boxes overlap,
+ * the smaller part is slid out of the larger one along each of the six axis
+ * directions on the collision grid; if every direction is blocked the pair
+ * is reported. Only straight pulls are tried — a part that needs a twist to
+ * come out is flagged too, which is the safe side of the error.
+ */
+function findInterlocked(records: PlacedRecord[], frame: Frame): BuildResult["interlocked"] {
+  const out: BuildResult["interlocked"] = [];
+  if (records.length < 2) return out;
+  const scratch = new Container(frame.nx, frame.ny, frame.nz, frame.pad);
+  const box = (r: PlacedRecord) => ({
+    min: [r.ox, r.oy, r.oz],
+    max: [r.ox + r.mask.bodyDims.nx, r.oy + r.mask.bodyDims.ny, r.oz + r.mask.bodyDims.nz],
+  });
+  const ref = (r: PlacedRecord) => ({ partId: r.instance.prepared.part.id, instance: r.instance.instance });
+  const dirs = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  for (let bi = 0; bi < records.length; bi++) {
+    const B = records[bi];
+    const bb = box(B);
+    let stamped = false;
+    for (let ai = 0; ai < records.length; ai++) {
+      if (ai === bi) continue;
+      const A = records[ai];
+      // The smaller of a pair is the one that would have to come out.
+      if (A.mask.body.count > B.mask.body.count || (A.mask.body.count === B.mask.body.count && ai < bi)) continue;
+      const ab = box(A);
+      if ([0, 1, 2].some((a) => ab.min[a] >= bb.max[a] || bb.min[a] >= ab.max[a])) continue;
+      if (!stamped) {
+        scratch.clear();
+        scratch.stamp(B.mask.body, B.ox, B.oy, B.oz);
+        stamped = true;
+      }
+      const free = dirs.some((d) => {
+        // Steps until A's box has cleared B's box in this direction.
+        let steps = 0;
+        for (let a = 0; a < 3; a++) {
+          if (d[a] > 0) steps = Math.max(steps, bb.max[a] - ab.min[a]);
+          if (d[a] < 0) steps = Math.max(steps, ab.max[a] - bb.min[a]);
+        }
+        for (let s = 1; s <= steps; s++) {
+          const x = A.ox + d[0] * s, y = A.oy + d[1] * s, z = A.oz + d[2] * s;
+          // Sliding off the grid means the part is already clear of B.
+          if (x < -frame.pad || y < -frame.pad || z < -frame.pad) return true;
+          if (x + A.mask.bodyDims.nx > frame.nx + frame.pad || y + A.mask.bodyDims.ny > frame.ny + frame.pad || z + A.mask.bodyDims.nz > frame.nz + frame.pad) return true;
+          if (scratch.collides(A.mask.body, x, y, z)) return false;
+        }
+        return true;
+      });
+      if (!free) out.push({ part: ref(A), heldBy: ref(B) });
+    }
+  }
+  return out;
+}
+
 function toBuild(
   index: number,
   records: PlacedRecord[],
@@ -446,6 +504,7 @@ function toBuild(
     layerAreaMm2: layers.slice(0, Math.max(1, top)),
     layerStepMm: frame.h,
     spacingViolations: findSpacingViolations(items),
+    interlocked: findInterlocked(records, frame),
   };
 }
 

@@ -86,6 +86,14 @@ const machine = getMjfMachine("hpJetFusion5620");
  * mesh and unit at module level: it is pure derived data, and recomputing a
  * 50,000-triangle conversion on every render of the table would be absurd.
  */
+/** Display proxies of composite (cage) meshes, which exist only in a result. */
+const proxyCache = new WeakMap<MeshData, MeshData>();
+function proxyOf(mesh: MeshData): MeshData {
+  let proxy = proxyCache.get(mesh);
+  if (!proxy) proxyCache.set(mesh, (proxy = displayProxy(mesh, 6000)));
+  return proxy;
+}
+
 const derivedCache = new WeakMap<MeshData, Map<LengthUnit, Derived>>();
 function derive(p: { rawMesh: MeshData; unit: LengthUnit }): Derived {
   let byUnit = derivedCache.get(p.rawMesh);
@@ -328,6 +336,7 @@ export function NestModule() {
     h.promise
       .then((r) => {
         setResult(r);
+        setMessages(r.notesHe.map((text) => ({ tone: "info" as const, text })));
         setStep("result");
       })
       .catch((err) => {
@@ -356,18 +365,26 @@ export function NestModule() {
     const out: ViewerInstances[] = [];
     for (const [partId, list] of groups) {
       const part = pool.find((p) => p.id === partId);
-      if (!part) continue;
+      const composite = part ? null : result?.nestedParts?.find((p) => p.id === partId);
+      if (!part && !composite) continue;
       const matrices = new Float32Array(list.length * 16);
       list.forEach((pi, n) => placementMatrix(build.placements[pi].rotation, build.placements[pi].translationMm, matrices, n * 16));
-      out.push({ key: partId, mesh: derive(part).display, color: partColor(colorIndex.get(partId) ?? 0), matrices });
+      out.push({
+        key: partId,
+        mesh: part ? derive(part).display : proxyOf((composite as NestPart).mesh),
+        // Cages are drawn in a neutral grey so the parts keep their colours.
+        color: part ? partColor(colorIndex.get(partId) ?? 0) : "#64748b",
+        matrices,
+      });
     }
     return out;
-  }, [build, pool, colorIndex]);
+  }, [build, pool, colorIndex, result]);
 
   const quantities = build ? buildQuantities(build.fusedVolumeMm3, build.heightMm, machine, material) : null;
 
   // --- Export --------------------------------------------------------------
   const nestParts = (): NestPart[] =>
+    result?.nestedParts ??
       pool.map((p) => {
         const d = derive(p);
         return {
@@ -523,6 +540,16 @@ export function NestModule() {
             </label>
           </div>
           <label className="mt-3 flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={settings.useCages} data-testid="nest-cages" onChange={(e) => set("useCages", e.target.checked)} />
+            ארוז חלקים זעירים בכלובים, כדי שלא יאבדו בניקוי
+          </label>
+          {settings.useCages && (
+            <div className="mt-2 grid grid-cols-2 gap-3">
+              <NumberInput labelHe="חלק נחשב זעיר מתחת ל-" unitHe="מ״מ" value={settings.cageMaxPartMm} min={5} max={60} onChange={(v) => set("cageMaxPartMm", v)} />
+              <NumberInput labelHe="גודל כלוב מרבי" unitHe="מ״מ" value={settings.cageInnerMm} min={20} max={200} step={5} onChange={(v) => set("cageInnerMm", v)} />
+            </div>
+          )}
+          <label className="mt-3 flex items-center gap-2 text-sm">
             <input type="checkbox" checked={settings.allowNestingInside} onChange={(e) => set("allowNestingInside", e.target.checked)} />
             מותר למקם חלק בתוך חלל או חור של חלק אחר
           </label>
@@ -570,6 +597,16 @@ export function NestModule() {
           <Notice tone={result.placed === result.requested ? "ok" : "warn"} testId="nest-summary">
             שובצו {result.placed} מתוך {result.requested} עותקים ב-{result.builds.length} עוגות
             ({(result.elapsedMs / 1000).toFixed(0)} שניות, {result.iterations} מעברי חיפוש).
+          </Notice>
+        )}
+        {messages.map((m, i) => (
+          <Notice key={i} tone={m.tone} testId={`nest-note-${m.tone}`}>
+            {m.text}
+          </Notice>
+        ))}
+        {build && build.interlocked.length > 0 && (
+          <Notice tone="error" testId="nest-interlocked">
+            {build.interlocked.length} חלקים בעוגה הזו לכודים בתוך חלק אחר או שלובים בו, ולא ניתן יהיה להפריד אותם אחרי ההדפסה. בטלו את ״מותר למקם חלק בתוך חלל״ בהגדרות המתקדמות וקננו מחדש.
           </Notice>
         )}
         {anyViolation && <Notice tone="error">נמצאו חלקים קרובים מהמרחק המינימלי. אל תייצאו את העוגה לפני בדיקה.</Notice>}
@@ -626,7 +663,7 @@ export function NestModule() {
             <ul className="flex flex-col gap-1 text-sm" data-testid="nest-unplaced">
               {result.unplaced.map((u) => (
                 <li key={u.partId} className="rounded border border-amber-200 bg-amber-50 px-2 py-1">
-                  {pool.find((p) => p.id === u.partId)?.name ?? u.partId} ×{u.count}: {u.reasonHe}
+                  {pool.find((p) => p.id === u.partId)?.name ?? result.nestedParts?.find((p) => p.id === u.partId)?.name ?? u.partId} ×{u.count}: {u.reasonHe}
                 </li>
               ))}
             </ul>

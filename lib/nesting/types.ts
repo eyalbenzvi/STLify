@@ -42,6 +42,25 @@ export interface NestPart {
   volumeMm3?: number;
   /** Free-text order / customer reference carried into the reports. */
   orderRef?: string;
+  /**
+   * Treat the part's whole envelope as occupied, whatever the build-level
+   * setting says. Sinter cages need this: the space between their bars is
+   * not free space.
+   */
+  solidEnvelope?: boolean;
+}
+
+/** A sinter cage built around small parts, nested as one unit. */
+export interface CageInfo {
+  /** Id of the composite part that stands for the cage in the builds. */
+  cageId: string;
+  name: string;
+  /** What is inside, by original part id. */
+  contents: { partId: string; count: number }[];
+  /** Outer size, mm. */
+  sizeMm: { x: number; y: number; z: number };
+  /** Size of the openings between the bars, mm. */
+  openingMm: number;
 }
 
 export interface Placement {
@@ -74,6 +93,12 @@ export interface BuildResult {
   layerStepMm: number;
   /** Pairs found closer than the minimum spacing by the exact check. */
   spacingViolations: SpacingViolation[];
+  /**
+   * Parts that cannot be pulled straight out of a neighbour along any axis:
+   * linked like chain rings, or sealed inside another part's cavity. They
+   * print fine and then cannot be separated.
+   */
+  interlocked: { part: { partId: string; instance: number }; heldBy: { partId: string; instance: number } }[];
 }
 
 export interface SpacingViolation {
@@ -100,6 +125,14 @@ export interface NestResult {
   /** Search passes completed (first solution counts as one). */
   iterations: number;
   elapsedMs: number;
+  /** Sinter cages created for this run (empty when caging is off). */
+  cages?: CageInfo[];
+  /**
+   * The parts the builds actually refer to. Present when cages were made:
+   * it then holds the composite cage parts in place of their contents, and
+   * is what the exporters need.
+   */
+  nestedParts?: NestPart[];
 }
 
 export interface NestHooks {

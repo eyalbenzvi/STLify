@@ -147,6 +147,9 @@ export function buildReportHtml(build: BuildResult, ctx: ReportContext): string 
   if (build.spacingViolations.length > 0) {
     warn.push(`נמצאו ${build.spacingViolations.length} זוגות חלקים קרובים מהמרחק המינימלי.`);
   }
+  if (build.interlocked.length > 0) {
+    warn.push(`${build.interlocked.length} חלקים לכודים בתוך חלק אחר או שלובים בו, ולא ניתן יהיה להפריד אותם אחרי ההדפסה.`);
+  }
   const costNote =
     cost.cost === null
       ? `<p class="note">לא הוזנו כל המחירים (${cost.missingHe.map(esc).join(", ")}), ולכן מוצגות כמויות בלבד.</p>`

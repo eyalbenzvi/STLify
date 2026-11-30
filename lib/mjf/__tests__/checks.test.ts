@@ -118,3 +118,16 @@ describe("checkPart", () => {
     expect(r.bodyCount).toBe(2);
   });
 });
+
+describe("adviseOrientation", () => {
+  it("prefers the low orientation and explains itself", async () => {
+    const { adviseOrientation } = await import("../orientationAdvice");
+    const options = adviseOrientation(boxMesh(100, 40, 10));
+    expect(options).toHaveLength(6);
+    expect(options[0].heightMm).toBeCloseTo(10, 5);
+    expect(options[0].reasonsHe[0]).toContain("נמוך");
+    // Standing on its end is the worst: ten times the height.
+    expect(options[5].heightMm).toBeCloseTo(100, 5);
+    expect(options.every((o) => o.orientationIndex >= 0)).toBe(true);
+  });
+});

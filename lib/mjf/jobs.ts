@@ -10,6 +10,7 @@
 import { getGeometryKernel } from "@/lib/geometry/kernel";
 import type { MeshData } from "@/lib/geometry/meshData";
 import { repairMesh, type RepairStageReport } from "@/lib/geometry/repair/diagnose";
+import { nestWithCages } from "@/lib/nesting/cages";
 import { nestBuilds } from "@/lib/nesting/engine";
 import type { NestPart, NestResult } from "@/lib/nesting/types";
 import { runStrengthAnalysis, type StrengthResult, type StrengthScenario } from "@/lib/strength";
@@ -63,7 +64,7 @@ export interface MjfJobMap {
   };
   nest: {
     input: { parts: NestPart[]; machine: MjfMachineProfile; settings: MjfNestSettings };
-    output: NestResult;
+    output: NestResult & { notesHe: string[] };
   };
 }
 
@@ -142,12 +143,16 @@ const handlers: { [N in MjfJobName]: Handler<N> } = {
   },
 
   async nest(input, ctx) {
-    return nestBuilds(input.parts, input.machine, input.settings, {
+    const hooks = {
       onProgress: ctx.onProgress,
-      onSnapshot: (r) => ctx.onPartial(r),
+      onSnapshot: (r: NestResult) => ctx.onPartial(r),
       shouldStop: () => ctx.isStopRequested() || ctx.isCancelled(),
       checkpoint: ctx.checkpoint,
-    });
+    };
+    if (!input.settings.useCages) {
+      return { ...(await nestBuilds(input.parts, input.machine, input.settings, hooks)), notesHe: [] };
+    }
+    return nestWithCages(await getGeometryKernel(), input.parts, input.machine, input.settings, hooks);
   },
 };
 
