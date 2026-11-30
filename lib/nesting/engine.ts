@@ -1,0 +1,597 @@
+/**
+ * Build nesting: fill HP MJF "cakes" from a pool of parts.
+ *
+ * The problem is two decisions at once — WHICH parts go into this build and
+ * WHERE each one sits — and neither has an exact solution at this size. The
+ * engine is a deterministic greedy construction wrapped in a restart search:
+ *
+ *  1. Order the pool: mandatory parts, then by priority, due date and size.
+ *  2. Place each instance at the lowest feasible position over all of its
+ *     allowed orientations ("lowest top wins"), on a bit-packed voxel grid.
+ *  3. Re-run with perturbed orders while the time budget lasts and keep the
+ *     best build.
+ *  4. Check real mesh distances; re-place any part the check rejects.
+ *  5. Whatever is left becomes the pool of the next build.
+ *
+ * Two properties make step 2 affordable. Placements only ever ADD material,
+ * so a position that was infeasible for a shape stays infeasible: each
+ * (shape, orientation) keeps a cursor and never rescans. And an orientation
+ * whose best possible top cannot beat the current best is skipped before
+ * its mask is even built.
+ */
+
+import type { MeshData } from "@/lib/geometry/meshData";
+import { meshDataBounds, meshDataVolume } from "@/lib/geometry/meshData";
+import type { MjfMachineProfile, MjfNestSettings } from "@/lib/mjf/profiles";
+import { Container } from "./container";
+import { ORIENTATIONS, allowedOrientations, rotateMesh, rotatedExtent } from "./orientations";
+import { buildPartMask, type PartMask } from "./partMask";
+import type {
+  BuildResult,
+  NestHooks,
+  NestPart,
+  NestResult,
+  Placement,
+  UnplacedPart,
+  UnplacedReason,
+} from "./types";
+import { findSpacingViolations, makeVerifyShape, type VerifyItem, type VerifyShape } from "./verify";
+
+const REASON_HE: Record<UnplacedReason, string> = {
+  tooLarge: "גדול מתא ההדפסה בכל כיוון מותר",
+  noSpace: "לא נשאר מקום בעוגות שתוכננו",
+  density: "הצפיפות המרבית הושגה",
+  orientation: "אינו נכנס בכיוון ההדפסה שנבחר",
+};
+
+/** Deterministic PRNG (mulberry32). */
+function makeRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+interface PreparedPart {
+  part: NestPart;
+  sizeMm: { x: number; y: number; z: number };
+  volumeMm3: number;
+  spacingMm: number;
+  massive: boolean;
+  /** Orientation indices allowed by the mode AND fitting the chamber. */
+  orientations: number[];
+  /** Why no orientation is available, when `orientations` is empty. */
+  blocked: UnplacedReason | null;
+}
+
+interface Instance {
+  prepared: PreparedPart;
+  instance: number;
+}
+
+interface Frame {
+  h: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  pad: number;
+  /** World position of usable voxel (0,0,0)'s min corner. */
+  originMm: [number, number, number];
+  chamberVolumeMm3: number;
+  chamberAreaMm2: number;
+}
+
+/** Caches shared by every pass of one nesting run. */
+class ShapeCache {
+  private masks = new Map<string, PartMask>();
+  private oriented = new Map<string, MeshData>();
+  private verify = new Map<string, VerifyShape>();
+
+  constructor(private settings: MjfNestSettings) {}
+
+  orientedMesh(p: PreparedPart, orientation: number): MeshData {
+    const key = `${p.part.id}|${orientation}`;
+    let m = this.oriented.get(key);
+    if (!m) {
+      m = rotateMesh(p.part.mesh, ORIENTATIONS[orientation]);
+      this.oriented.set(key, m);
+    }
+    return m;
+  }
+
+  mask(p: PreparedPart, orientation: number, extraHalo = 0): PartMask {
+    const key = `${p.part.id}|${orientation}|${extraHalo}`;
+    let m = this.masks.get(key);
+    if (!m) {
+      m = buildPartMask(this.orientedMesh(p, orientation), {
+        voxelMm: this.settings.voxelMm,
+        spacingMm: p.spacingMm,
+        extraKeepOutMm: p.massive ? this.settings.massiveSpacingMm : 0,
+        fillConcavities: !this.settings.allowNestingInside,
+        extraHaloVoxels: extraHalo,
+        volumeMm3: p.volumeMm3,
+      });
+      this.masks.set(key, m);
+    }
+    return m;
+  }
+
+  verifyShape(p: PreparedPart, orientation: number): VerifyShape {
+    const key = `${p.part.id}|${orientation}`;
+    let s = this.verify.get(key);
+    if (!s) {
+      s = makeVerifyShape(this.orientedMesh(p, orientation), Math.max(1, p.spacingMm / 2));
+      this.verify.set(key, s);
+    }
+    return s;
+  }
+}
+
+function makeFrame(machine: MjfMachineProfile, settings: MjfNestSettings): Frame {
+  const h = settings.voxelMm;
+  const v = machine.buildVolumeMm;
+  const zMax = settings.maxBuildHeightMm > 0 ? Math.min(settings.maxBuildHeightMm, v.z) : v.z;
+  const nx = Math.floor((v.x - settings.marginSideMm * 2) / h + 1e-9);
+  const ny = Math.floor((v.y - settings.marginSideMm * 2) / h + 1e-9);
+  const nz = Math.floor((zMax - settings.marginBottomMm - settings.marginTopMm) / h + 1e-9);
+  const maxSpacing = Math.max(settings.spacingMm, settings.massiveSpacingMm);
+  return {
+    h,
+    nx: Math.max(0, nx),
+    ny: Math.max(0, ny),
+    nz: Math.max(0, nz),
+    pad: Math.ceil(maxSpacing / h) + 5,
+    originMm: [settings.marginSideMm, settings.marginSideMm, settings.marginBottomMm],
+    chamberVolumeMm3: v.x * v.y * v.z,
+    chamberAreaMm2: v.x * v.y,
+  };
+}
+
+/**
+ * Thin a "free" orientation list to `limit` entries, spread evenly over the
+ * three choices of vertical axis. Each extra orientation is another full
+ * scan of the chamber per shape; most of the 24 differ only by a flip or a
+ * quarter turn that a greedy voxel packer rarely exploits.
+ */
+function sampleOrientations(
+  list: number[],
+  sizeMm: { x: number; y: number; z: number },
+  limit: number
+): number[] {
+  if (list.length <= limit) return list;
+  const groups = new Map<string, number[]>();
+  for (const i of list) {
+    const e = rotatedExtent(sizeMm, ORIENTATIONS[i]);
+    // Same vertical extent AND same footprint = same family.
+    const key = `${e.z.toFixed(3)}|${e.x.toFixed(3)}`;
+    const g = groups.get(key) ?? [];
+    g.push(i);
+    groups.set(key, g);
+  }
+  const out: number[] = [];
+  const families = [...groups.values()];
+  for (let round = 0; out.length < limit; round++) {
+    let added = false;
+    for (const f of families) {
+      if (round < f.length && out.length < limit) {
+        out.push(f[round]);
+        added = true;
+      }
+    }
+    if (!added) break;
+  }
+  return out;
+}
+
+function prepareParts(parts: NestPart[], frame: Frame, settings: MjfNestSettings): PreparedPart[] {
+  const usable = { x: frame.nx * frame.h, y: frame.ny * frame.h, z: frame.nz * frame.h };
+  return parts.map((part) => {
+    const b = meshDataBounds(part.mesh);
+    const sizeMm = { x: b.max.x - b.min.x, y: b.max.y - b.min.y, z: b.max.z - b.min.z };
+    const massive = (part.maxThicknessMm ?? 0) > settings.massiveThicknessMm;
+    const fits = (i: number): boolean => {
+      const e = rotatedExtent(sizeMm, ORIENTATIONS[i]);
+      return e.x <= usable.x + 1e-6 && e.y <= usable.y + 1e-6 && e.z <= usable.z + 1e-6;
+    };
+    const byMode = allowedOrientations(part.orientation, sizeMm);
+    const orientations = sampleOrientations(byMode.filter(fits), sizeMm, settings.orientationSamples);
+    let blocked: UnplacedReason | null = null;
+    if (orientations.length === 0) {
+      blocked = ORIENTATIONS.some((_, i) => fits(i)) ? "orientation" : "tooLarge";
+    }
+    // Lowest first: the search stops as soon as an orientation cannot beat
+    // the best top found, so trying flat orientations first prunes the rest.
+    orientations.sort(
+      (i, j) => rotatedExtent(sizeMm, ORIENTATIONS[i]).z - rotatedExtent(sizeMm, ORIENTATIONS[j]).z || i - j
+    );
+    return {
+      part,
+      sizeMm,
+      volumeMm3: part.volumeMm3 ?? meshDataVolume(part.mesh),
+      spacingMm: massive ? settings.massiveSpacingMm : settings.spacingMm,
+      massive,
+      orientations,
+      blocked,
+    };
+  });
+}
+
+interface PlacedRecord {
+  instance: Instance;
+  orientation: number;
+  /** Body min corner in usable voxels. */
+  ox: number;
+  oy: number;
+  oz: number;
+  mask: PartMask;
+}
+
+interface PassResult {
+  placed: PlacedRecord[];
+  rejectedByDensity: Set<string>;
+  fusedVolumeMm3: number;
+  topVoxel: number;
+  mandatoryPlaced: number;
+  value: number;
+}
+
+/** One greedy pass over `order` into an empty chamber. */
+async function runPass(
+  order: Instance[],
+  frame: Frame,
+  settings: MjfNestSettings,
+  cache: ShapeCache,
+  hooks: NestHooks,
+  preplaced: PlacedRecord[] = [],
+  extraHalo = 0
+): Promise<PassResult> {
+  const bodies = new Container(frame.nx, frame.ny, frame.nz, frame.pad);
+  const keepOuts = new Container(frame.nx, frame.ny, frame.nz, frame.pad);
+  const cursors = new Map<string, { x: number; y: number; z: number }>();
+  const fixedOrientation = new Map<string, number>();
+  const exhausted = new Set<string>();
+  const rejectedByDensity = new Set<string>();
+  const placed: PlacedRecord[] = [];
+  let fused = 0;
+  let topVoxel = 0;
+  let mandatoryPlaced = 0;
+  let value = 0;
+  const maxFused = (settings.maxDensityPct / 100) * frame.chamberVolumeMm3;
+
+  const commit = (rec: PlacedRecord): void => {
+    bodies.stamp(rec.mask.body, rec.ox, rec.oy, rec.oz);
+    if (rec.mask.keepOut) {
+      keepOuts.stamp(rec.mask.keepOut, rec.ox - rec.mask.haloPad, rec.oy - rec.mask.haloPad, rec.oz - rec.mask.haloPad);
+    }
+    placed.push(rec);
+    const p = rec.instance.prepared;
+    fused += p.volumeMm3;
+    topVoxel = Math.max(topVoxel, rec.oz + rec.mask.bodyDims.nz);
+    if (p.part.mandatory) mandatoryPlaced++;
+    value += p.part.priority * p.volumeMm3;
+    if (p.part.sameOrientation) fixedOrientation.set(p.part.id, rec.orientation);
+  };
+  for (const rec of preplaced) commit(rec);
+
+  const stride = Math.max(1, Math.round(settings.searchStepMm / frame.h));
+  let sinceCheckpoint = 0;
+  for (let n = 0; n < order.length; n++) {
+    if (hooks.shouldStop?.()) break;
+    const inst = order[n];
+    const p = inst.prepared;
+    if (p.orientations.length === 0 || exhausted.has(p.part.id)) continue;
+    if (fused + p.volumeMm3 > maxFused + 1e-6) {
+      rejectedByDensity.add(p.part.id);
+      continue;
+    }
+
+    const fixed = fixedOrientation.get(p.part.id);
+    const candidates = fixed !== undefined ? [fixed] : p.orientations;
+    let best: PlacedRecord | null = null;
+    let bestTop = Infinity;
+    let anyOpen = false;
+
+    for (const orientation of candidates) {
+      const e = rotatedExtent(p.sizeMm, ORIENTATIONS[orientation]);
+      const bnz = Math.max(1, Math.ceil(e.z / frame.h - 1e-9));
+      // Cheap bound before the mask exists: even sitting on the floor this
+      // orientation cannot beat the best top.
+      if (bnz >= bestTop) continue;
+      const mask = cache.mask(p, orientation, extraHalo);
+      const key = `${mask.shapeKey}|${p.spacingMm}|${extraHalo}`;
+      const cursor = cursors.get(key) ?? { x: 0, y: 0, z: 0 };
+      const { nx: bnx, ny: bny } = mask.bodyDims;
+      const maxX = frame.nx - bnx;
+      const maxY = frame.ny - bny;
+      const maxZ = Math.min(frame.nz - bnz, bestTop - bnz - 1);
+      const hp = mask.haloPad;
+      let found = false;
+      let z = cursor.z, y = cursor.y, x = cursor.x;
+      const free = (fx: number, fy: number, fz: number): boolean =>
+        !bodies.collides(mask.halo, fx - hp, fy - hp, fz - hp) && !keepOuts.collides(mask.body, fx, fy, fz);
+      // Candidates are sampled every `stride` voxels in X and Y (every voxel
+      // in Z, where height is the objective); the last column and row are
+      // always tried so a part that only just fits is not skipped.
+      scan: for (; z <= maxZ; z++, y = 0) {
+        for (; y <= maxY; y = y === maxY ? maxY + 1 : Math.min(y + stride, maxY), x = 0) {
+          for (; x <= maxX; x = x === maxX ? maxX + 1 : Math.min(x + stride, maxX)) {
+            if (free(x, y, z)) {
+              found = true;
+              break scan;
+            }
+          }
+        }
+      }
+      if (found) {
+        cursors.set(key, { x, y, z });
+        // Close the gap the stride left: slide back toward the corner.
+        while (y > 0 && free(x, y - 1, z)) y--;
+        while (x > 0 && free(x - 1, y, z)) x--;
+        anyOpen = true;
+        const top = z + bnz;
+        if (top < bestTop) {
+          bestTop = top;
+          best = { instance: inst, orientation, ox: x, oy: y, oz: z, mask };
+        }
+      } else if (z > frame.nz - bnz) {
+        // Scanned to the real end: this shape never fits this build again.
+        cursors.set(key, { x: 0, y: 0, z: frame.nz });
+      } else {
+        // Stopped at the "cannot beat best" bound; resume there next time.
+        cursors.set(key, { x: 0, y: 0, z });
+        anyOpen = true;
+      }
+    }
+
+    if (best) commit(best);
+    else if (!anyOpen && fixed === undefined) exhausted.add(p.part.id);
+
+    if (++sinceCheckpoint >= 8) {
+      sinceCheckpoint = 0;
+      hooks.onProgress?.(n / order.length, `ממקם חלקים (${placed.length})`);
+      await hooks.checkpoint?.();
+    }
+  }
+  return { placed, rejectedByDensity, fusedVolumeMm3: fused, topVoxel, mandatoryPlaced, value };
+}
+
+function better(a: PassResult, b: PassResult | null): boolean {
+  if (!b) return true;
+  if (a.mandatoryPlaced !== b.mandatoryPlaced) return a.mandatoryPlaced > b.mandatoryPlaced;
+  const scale = Math.max(a.value, b.value, 1);
+  if (Math.abs(a.value - b.value) > scale * 1e-9) return a.value > b.value;
+  return a.topVoxel < b.topVoxel;
+}
+
+/** Sort key: mandatory, priority, due date, then largest bounding box. */
+function baseOrder(instances: Instance[], noise: (() => number) | null): Instance[] {
+  const key = (i: Instance): number => {
+    // Longest dimension matters as much as bulk: a long thin part is the
+    // hardest thing to find room for once the chamber has started to fill.
+    const s = i.prepared.sizeMm;
+    const v = Math.max(s.x, s.y, s.z) * Math.cbrt(s.x * s.y * s.z);
+    return noise ? v * (0.6 + 0.8 * noise()) : v;
+  };
+  const keyed = instances.map((i, n) => ({ i, n, k: key(i) }));
+  keyed.sort((a, b) => {
+    const pa = a.i.prepared.part, pb = b.i.prepared.part;
+    if (pa.mandatory !== pb.mandatory) return pa.mandatory ? -1 : 1;
+    if (pa.priority !== pb.priority) return pb.priority - pa.priority;
+    const da = pa.dueDate ?? "9999", db = pb.dueDate ?? "9999";
+    if (da !== db) return da < db ? -1 : 1;
+    return b.k - a.k || a.n - b.n;
+  });
+  return keyed.map((k) => k.i);
+}
+
+function toPlacement(rec: PlacedRecord, frame: Frame): Placement {
+  const m = rec.mask;
+  const t: [number, number, number] = [
+    m.offsetMm.x + frame.originMm[0] + rec.ox * frame.h,
+    m.offsetMm.y + frame.originMm[1] + rec.oy * frame.h,
+    m.offsetMm.z + frame.originMm[2] + rec.oz * frame.h,
+  ];
+  const min: [number, number, number] = [
+    frame.originMm[0] + rec.ox * frame.h,
+    frame.originMm[1] + rec.oy * frame.h,
+    frame.originMm[2] + rec.oz * frame.h,
+  ];
+  return {
+    partId: rec.instance.prepared.part.id,
+    instance: rec.instance.instance,
+    orientationIndex: rec.orientation,
+    rotation: ORIENTATIONS[rec.orientation].slice(),
+    translationMm: t,
+    boundsMm: { min, max: [min[0] + m.extentMm.x, min[1] + m.extentMm.y, min[2] + m.extentMm.z] },
+  };
+}
+
+function toBuild(
+  index: number,
+  records: PlacedRecord[],
+  frame: Frame,
+  machine: MjfMachineProfile,
+  settings: MjfNestSettings,
+  cache: ShapeCache
+): BuildResult {
+  const placements = records.map((r) => toPlacement(r, frame));
+  const layers = new Float32Array(frame.nz);
+  let fused = 0;
+  let top = 0;
+  for (const r of records) {
+    fused += r.instance.prepared.volumeMm3;
+    top = Math.max(top, r.oz + r.mask.bodyDims.nz);
+    for (let k = 0; k < r.mask.layerVoxels.length; k++) {
+      layers[r.oz + k] += r.mask.layerVoxels[k] * frame.h * frame.h;
+    }
+  }
+  const heightMm = records.length ? settings.marginBottomMm + top * frame.h : 0;
+  const items: VerifyItem[] = records.map((r, i) => ({
+    placement: placements[i],
+    shape: cache.verifyShape(r.instance.prepared, r.orientation),
+    spacingMm: r.instance.prepared.spacingMm,
+  }));
+  void machine;
+  return {
+    index,
+    placements,
+    fusedVolumeMm3: fused,
+    densityPct: (fused / frame.chamberVolumeMm3) * 100,
+    densityOfUsedHeightPct: heightMm > 0 ? (fused / (frame.chamberAreaMm2 * heightMm)) * 100 : 0,
+    heightMm,
+    layerAreaMm2: layers.subarray(0, Math.max(1, top)),
+    layerStepMm: frame.h,
+    spacingViolations: findSpacingViolations(items),
+  };
+}
+
+export interface NestOptions {
+  /** Cap on restart passes per build (tests use this for determinism). */
+  maxIterations?: number;
+  /** Cap on the number of builds planned in one run. */
+  maxBuilds?: number;
+}
+
+/** Plan as many builds as the pool needs. */
+export async function nestBuilds(
+  parts: NestPart[],
+  machine: MjfMachineProfile,
+  settings: MjfNestSettings,
+  hooks: NestHooks = {},
+  options: NestOptions = {}
+): Promise<NestResult> {
+  const now = hooks.now ?? (() => Date.now());
+  const started = now();
+  const frame = makeFrame(machine, settings);
+  const cache = new ShapeCache(settings);
+  const prepared = prepareParts(parts, frame, settings);
+  const maxBuilds = options.maxBuilds ?? 20;
+
+  let pool: Instance[] = [];
+  let requested = 0;
+  const unplaced = new Map<string, { count: number; reason: UnplacedReason }>();
+  for (const p of prepared) {
+    const quantity = Math.max(0, Math.floor(p.part.quantity));
+    requested += quantity;
+    if (p.blocked) {
+      if (quantity > 0) unplaced.set(p.part.id, { count: quantity, reason: p.blocked });
+      continue;
+    }
+    for (let q = 0; q < quantity; q++) pool.push({ prepared: p, instance: q });
+  }
+
+  const totalVolume = pool.reduce((s, i) => s + i.prepared.volumeMm3, 0);
+  const expectedBuilds = Math.max(
+    1,
+    Math.ceil(totalVolume / ((settings.maxDensityPct / 100) * frame.chamberVolumeMm3 || 1))
+  );
+  const budgetPerBuildMs = (settings.timeBudgetSec * 1000) / Math.min(expectedBuilds, maxBuilds);
+
+  const builds: BuildResult[] = [];
+  let iterations = 0;
+  const snapshot = (): NestResult => ({
+    builds: builds.slice(),
+    unplaced: [],
+    requested,
+    placed: builds.reduce((s, b) => s + b.placements.length, 0),
+    iterations,
+    elapsedMs: now() - started,
+  });
+  const densityRejected = new Set<string>();
+
+  while (pool.length > 0 && builds.length < maxBuilds && frame.nx > 0 && frame.ny > 0 && frame.nz > 0) {
+    if (hooks.shouldStop?.() && builds.length > 0) break;
+    const buildStart = now();
+    const rng = makeRng(settings.seed + builds.length * 7919);
+    let best: PassResult | null = null;
+    let pass = 0;
+    for (;;) {
+      const order = baseOrder(pool, pass === 0 ? null : rng);
+      const labelled: NestHooks = {
+        ...hooks,
+        onProgress: (f, label) =>
+          hooks.onProgress?.(
+            Math.min(0.99, (builds.length + f) / Math.max(expectedBuilds, builds.length + 1)),
+            `עוגה ${builds.length + 1}, מעבר ${pass + 1}: ${label}`
+          ),
+      };
+      const result = await runPass(order, frame, settings, cache, labelled);
+      iterations++;
+      pass++;
+      if (better(result, best)) {
+        best = result;
+        if (hooks.onSnapshot) {
+          const preview = toBuild(builds.length, result.placed, frame, machine, settings, cache);
+          hooks.onSnapshot({ ...snapshot(), builds: [...builds, preview] });
+        }
+      }
+      if (hooks.shouldStop?.()) break;
+      if (options.maxIterations !== undefined && pass >= options.maxIterations) break;
+      if (now() - buildStart >= budgetPerBuildMs) break;
+      // Nothing left over means a different order cannot place more.
+      if (best.placed.length === pool.length && best.topVoxel <= 1) break;
+    }
+    if (!best || best.placed.length === 0) break;
+    for (const id of best.rejectedByDensity) densityRejected.add(id);
+
+    // Exact check; anything too close is re-placed with a wider halo.
+    let records = best.placed;
+    let build = toBuild(builds.length, records, frame, machine, settings, cache);
+    for (let round = 0; round < 2 && build.spacingViolations.length > 0; round++) {
+      const evict = new Set(build.spacingViolations.map((v) => `${v.b.partId}#${v.b.instance}`));
+      const keep = records.filter((r) => !evict.has(`${r.instance.prepared.part.id}#${r.instance.instance}`));
+      const redo = records
+        .filter((r) => evict.has(`${r.instance.prepared.part.id}#${r.instance.instance}`))
+        .map((r) => r.instance);
+      const retry = await runPass(redo, frame, { ...settings, maxDensityPct: 100 }, cache, {}, keep, 2 + round * 2);
+      records = retry.placed;
+      build = toBuild(builds.length, records, frame, machine, settings, cache);
+    }
+    if (build.spacingViolations.length > 0) {
+      // Still too close after two attempts: drop the offenders from this
+      // build rather than export a build that breaks its own rule.
+      const evict = new Set(build.spacingViolations.map((v) => `${v.b.partId}#${v.b.instance}`));
+      records = records.filter((r) => !evict.has(`${r.instance.prepared.part.id}#${r.instance.instance}`));
+      build = toBuild(builds.length, records, frame, machine, settings, cache);
+    }
+
+    builds.push(build);
+    const placedKeys = new Set(records.map((r) => `${r.instance.prepared.part.id}#${r.instance.instance}`));
+    pool = pool.filter((i) => !placedKeys.has(`${i.prepared.part.id}#${i.instance}`));
+    hooks.onSnapshot?.(snapshot());
+    await hooks.checkpoint?.();
+  }
+
+  for (const inst of pool) {
+    const id = inst.prepared.part.id;
+    const entry = unplaced.get(id);
+    if (entry) entry.count++;
+    else {
+      // A part left over once every build is closed either never fitted an
+      // empty chamber's density cap or simply ran out of planned builds.
+      const reason: UnplacedReason =
+        densityRejected.has(id) && builds.length < maxBuilds ? "density" : "noSpace";
+      unplaced.set(id, { count: 1, reason });
+    }
+  }
+  const unplacedList: UnplacedPart[] = [...unplaced.entries()].map(([partId, u]) => ({
+    partId,
+    count: u.count,
+    reason: u.reason,
+    reasonHe: REASON_HE[u.reason],
+  }));
+
+  hooks.onProgress?.(1, "הקינון הסתיים");
+  return {
+    builds,
+    unplaced: unplacedList,
+    requested,
+    placed: builds.reduce((s, b) => s + b.placements.length, 0),
+    iterations,
+    elapsedMs: now() - started,
+  };
+}
