@@ -56,12 +56,10 @@ export interface MjfJobMap {
   drain: {
     input: {
       mesh: MeshData;
-      /** Automatic holes: one per side per cavity. */
-      sides: DrainSide[];
-      /** Clicked spots, each with the surface normal there. */
-      manual: { point: Vec3; normal: Vec3 }[];
-      diameterMm: number;
-      passageMm: number;
+      /** Planned holes, drilled exactly as given. */
+      holes: DrainHole[];
+      /** Clicked spots, each with the surface normal there and its diameter. */
+      manual: { point: Vec3; normal: Vec3; diameterMm: number }[];
     };
     output: DrainOutcome;
   };
@@ -137,24 +135,19 @@ const handlers: { [N in MjfJobName]: Handler<N> } = {
   },
 
   async drain(input, ctx) {
-    ctx.onProgress(0.1, "מאתר חללים סגורים");
+    ctx.onProgress(0.1, "מכין את הקידוח");
     const kernel = await getGeometryKernel();
-    const auto = planAuto(input.mesh, input.sides, input.diameterMm, input.passageMm);
-    const holes = [...auto.holes];
+    const holes = [...input.holes];
     if (input.manual.length > 0) {
       const bvh = new MeshBvh(input.mesh);
-      for (const m of input.manual) holes.push(manualDrainHole(bvh, m.point, m.normal, input.diameterMm));
+      for (const m of input.manual) holes.push(manualDrainHole(bvh, m.point, m.normal, m.diameterMm));
     }
     if (holes.length === 0) {
-      return {
-        mesh: input.mesh,
-        holes: [],
-        remainingTrappedMm3: 0,
-        warningsHe: ["לא נמצא חלל שהאבקה כלואה בו, ולכן לא נקדחו חורים. אפשר להוסיף חור ידנית בלחיצה על החלק."],
-      };
+      return { mesh: input.mesh, holes: [], remainingTrappedMm3: 0, warningsHe: ["אין חורים לקדוח."] };
     }
     ctx.onProgress(0.5, "קודח חורי ניקוז");
-    return drillDrainHoles(kernel, input.mesh, holes, auto.voxelMm);
+    const size = meshSize(input.mesh);
+    return drillDrainHoles(kernel, input.mesh, holes, Math.max(0.4, Math.cbrt((size.x * size.y * size.z) / 1_500_000)));
   },
 
   async weightTarget(input, ctx) {

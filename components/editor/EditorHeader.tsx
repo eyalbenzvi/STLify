@@ -12,6 +12,7 @@
 
 import { useRef } from "react";
 import type { BaseMode, DesignDocument } from "@/types/design";
+import { AppNav } from "@/components/ui/AppNav";
 import { createTemplateDocument, PRODUCT_TEMPLATES } from "@/lib/geometry/documentTemplates";
 import { IMAGE_INPUT_ACCEPT } from "@/lib/import/image";
 import { DESIGN_FILE_EXTENSION } from "@/lib/serialization/designFile";
@@ -105,18 +106,8 @@ export function EditorHeader({
 }: EditorHeaderProps) {
   return (
     <header className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-4 py-2 shadow-sm">
-      <h1 className="text-lg font-bold text-slate-800">PrintCraft STL Studio</h1>
-
-      {/* The MJF modules are separate routes; plain links (not next/link) so
-          the editor's WASM kernel and worker are released on the way out. */}
-      <nav aria-label="מודולים נוספים" className="flex gap-1">
-        <a href="/mjf-prep" data-testid="nav-mjf-prep" className="rounded-md px-2 py-1 text-sm text-slate-600 hover:bg-slate-100">
-          הכנת חלק ל-MJF
-        </a>
-        <a href="/mjf-nest" data-testid="nav-mjf-nest" className="rounded-md px-2 py-1 text-sm text-slate-600 hover:bg-slate-100">
-          קינון עוגות
-        </a>
-      </nav>
+      <AppNav current="/" />
+      <h1 className="sr-only">PrintCraft STL Studio</h1>
 
       <select
         className="rounded-md border border-slate-300 px-2 py-1 text-sm"

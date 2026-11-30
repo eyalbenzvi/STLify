@@ -176,3 +176,33 @@ test("packs tiny parts into sinter cages and counts the parts, not the cages", a
   await page.getByTestId("nest-clear").click();
   assertQuiet();
 });
+
+test("a part fixed in part preparation is saved back into its nesting row", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openNest(page);
+  await page.getByTestId("nest-file-input").setInputFiles(sample("trimesh_featuretype.stl"));
+  const row = page.getByTestId("nest-row").first();
+  await row.getByTestId("nest-row-qty").fill("5");
+  await expect(page.getByTestId("nest-preview")).toContainText("190.5");
+  // The check verdict is a link to the findings.
+  await expect(row.getByTestId("nest-row-check")).toContainText("הערות", { timeout: 60_000 });
+  await row.getByTestId("nest-row-check").getByRole("button").click();
+  await page.waitForURL(/mjf-prep/);
+  await expect(page.getByTestId("prep-finding-thickSection")).toBeVisible({ timeout: 90_000 });
+
+  await page.getByTestId("step-improve").click();
+  await page.getByTestId("prep-lighten").click();
+  await expect(page.getByTestId("prep-history")).toContainText("ריקון", { timeout: 120_000 });
+  await page.getByTestId("prep-drain").click();
+  await expect(page.getByTestId("prep-history")).toContainText("חורי ניקוז", { timeout: 120_000 });
+  await page.getByTestId("prep-save-to-nest-header").click();
+
+  await page.waitForURL(/mjf-nest/);
+  await expect(page.getByTestId("nest-row")).toHaveCount(1);
+  await expect(page.getByTestId("nest-message-info")).toContainText("עודכן ברשימה");
+  // Same row, same quantity, lighter part.
+  await expect(page.getByTestId("nest-row").first().getByTestId("nest-row-qty")).toHaveValue("5");
+  await expect(page.getByTestId("nest-preview")).not.toContainText("190.5");
+  await page.getByTestId("nest-clear").click();
+  assertQuiet();
+});

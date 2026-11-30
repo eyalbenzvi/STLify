@@ -28,7 +28,7 @@ import { buildNestPackage } from "@/lib/nesting/exportBuild";
 import { buildReportHtml, partColor } from "@/lib/nesting/report";
 import type { NestPart, NestResult } from "@/lib/nesting/types";
 import { loadStlFile, normalizePartName, parseQuantityCsv } from "@/lib/parts/intake";
-import { NEST_POOL_KEY, PREP_HANDOFF_KEY, storeDelete, storeGet, storeSet } from "@/lib/parts/poolStore";
+import { NEST_POOL_KEY, PREP_HANDOFF_KEY, PREP_RETURN_KEY, storeDelete, storeGet, storeSet } from "@/lib/parts/poolStore";
 import { MjfViewer, type ViewerInstances } from "./MjfViewer";
 import { NestPartsTable, PartThumb } from "./NestPartsTable";
 import { derive, dims, newId, proxyOf, type PoolPart } from "./nestPool";
@@ -225,6 +225,31 @@ export function NestModule() {
     [queueCheck]
   );
 
+  // A part edited in part preparation comes back into the row it left.
+  const returnHandled = useRef(false);
+  useEffect(() => {
+    if (!restored || returnHandled.current) return;
+    returnHandled.current = true;
+    // Runs once; no cancellation, because the list it updates re-renders
+    // this effect's dependencies while the read is still in flight.
+    void storeGet<{ partId: string; name: string; mesh: PoolPart["rawMesh"] }>(PREP_RETURN_KEY).then((back) => {
+      if (!back) return;
+      void storeDelete(PREP_RETURN_KEY);
+      const row = pool.find((p) => p.id === back.partId);
+      if (!row) {
+        setMessages([{ tone: "warn", text: `״${back.name}״ לא נמצא ברשימה (ייתכן שהרשימה נוקתה), ולכן לא עודכן.` }]);
+        return;
+      }
+      // The returned mesh is already in millimetres.
+      const updated: PoolPart = { ...row, rawMesh: back.mesh, unit: "mm", unitGuessed: false, check: "pending" };
+      setPool((list) => list.map((p) => (p.id === back.partId ? updated : p)));
+      queueCheck(updated);
+      setPreviewId(back.partId);
+      setResult(null);
+      setMessages([{ tone: "info", text: `״${back.name}״ עודכן ברשימה עם השינויים מהכנת החלק. הכמות וההגדרות של השורה נשמרו.` }]);
+    });
+  }, [restored, pool, queueCheck]);
+
   const update = (id: string, patch: Partial<PoolPart>): void => {
     setPool((list) => list.map((p) => (p.id === id ? { ...p, ...patch } : p)));
     setResult(null);
@@ -371,7 +396,10 @@ export function NestModule() {
     };
 
   const openInPrep = async (p: PoolPart): Promise<void> => {
-    const ok = await storeSet(PREP_HANDOFF_KEY, { name: p.name, rawMesh: p.rawMesh, unit: p.unit });
+    // Save the list NOW (the periodic save may not have run yet), so the
+    // part that comes back finds the row it belongs to.
+    await storeSet(NEST_POOL_KEY, { pool, settings, settingsVersion: 2, rates, materialId });
+    const ok = await storeSet(PREP_HANDOFF_KEY, { name: p.name, rawMesh: p.rawMesh, unit: p.unit, partId: p.id });
     if (ok) window.location.href = "/mjf-prep?handoff=1";
     else setMessages([{ tone: "error", text: "לא ניתן להעביר את החלק למודול הכנת החלק (האחסון המקומי חסום). טענו את הקובץ שם ישירות." }]);
   };
@@ -764,7 +792,7 @@ export function NestModule() {
   return (
     <ModuleShell
       current="/mjf-nest"
-      titleHe="קינון עוגות · HP Jet Fusion 5620"
+      titleHe="HP Jet Fusion 5620"
       steps={steps}
       activeStep={step}
       onStep={(id) => setStep(id as StepId)}

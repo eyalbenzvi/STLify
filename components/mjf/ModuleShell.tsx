@@ -7,7 +7,7 @@
  * view, and a summary line with the numbers that matter right now.
  */
 
-import Link from "next/link";
+import { AppNav } from "@/components/ui/AppNav";
 import { useState, type ReactNode } from "react";
 
 export interface StepDef {
@@ -17,12 +17,6 @@ export interface StepDef {
   enabled: boolean;
   done: boolean;
 }
-
-const NAV = [
-  { href: "/", labelHe: "עורך" },
-  { href: "/mjf-prep", labelHe: "הכנת חלק" },
-  { href: "/mjf-nest", labelHe: "קינון עוגות" },
-];
 
 export function ModuleShell(props: {
   current: "/mjf-prep" | "/mjf-nest";
@@ -37,22 +31,9 @@ export function ModuleShell(props: {
 }) {
   return (
     <div className="flex h-dvh flex-col bg-slate-100 text-slate-800">
-      <header className="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-4 py-2">
-        <h1 className="text-base font-bold">{props.titleHe}</h1>
-        <nav aria-label="חלקי התוכנה" className="flex gap-1">
-          {NAV.map((n) => (
-            <Link
-              key={n.href}
-              href={n.href}
-              aria-current={n.href === props.current ? "page" : undefined}
-              className={`rounded-md px-3 py-1.5 text-sm ${
-                n.href === props.current ? "bg-slate-800 text-white" : "text-slate-600 hover:bg-slate-100"
-              }`}
-            >
-              {n.labelHe}
-            </Link>
-          ))}
-        </nav>
+      <header className="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-4 py-2 shadow-sm">
+        <AppNav current={props.current} />
+        <h1 className="text-sm text-slate-500">{props.titleHe}</h1>
         <div className="ms-auto flex items-center gap-2">{props.headerExtra}</div>
       </header>
 
@@ -103,15 +84,35 @@ export function ModuleShell(props: {
   );
 }
 
-export function Kpi(props: { labelHe: string; value: string; testId?: string; tone?: "ok" | "warn" | "error" }) {
+export function Kpi(props: {
+  labelHe: string;
+  value: string;
+  testId?: string;
+  tone?: "ok" | "warn" | "error";
+  /** Makes the figure a link to whatever explains it. */
+  onClick?: () => void;
+  titleHe?: string;
+}) {
   const tone =
     props.tone === "error" ? "text-red-700" : props.tone === "warn" ? "text-amber-700" : props.tone === "ok" ? "text-emerald-700" : "text-slate-800";
   return (
     <span className="flex items-baseline gap-1.5">
       <span className="text-xs text-slate-500">{props.labelHe}</span>
-      <span className={`font-bold ${tone}`} data-testid={props.testId}>
-        {props.value}
-      </span>
+      {props.onClick ? (
+        <button
+          type="button"
+          onClick={props.onClick}
+          title={props.titleHe}
+          data-testid={props.testId}
+          className={`font-bold underline decoration-dotted underline-offset-4 hover:decoration-solid ${tone}`}
+        >
+          {props.value}
+        </button>
+      ) : (
+        <span className={`font-bold ${tone}`} data-testid={props.testId}>
+          {props.value}
+        </span>
+      )}
     </span>
   );
 }

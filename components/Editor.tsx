@@ -1200,6 +1200,19 @@ function EditorInner() {
             onRemoveMeasurement={(id) => dispatch({ type: "ui/removeMeasurement", id })}
           />
           </ErrorBoundary>
+          {doc.layers.length === 0 && (
+            <div
+              data-testid="editor-empty-state"
+              className="pointer-events-none absolute inset-0 flex items-center justify-center p-6"
+            >
+              <div className="max-w-sm rounded-lg bg-white/90 p-5 text-center shadow-sm">
+                <p className="text-base font-bold text-slate-700">העיצוב ריק</p>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-500">
+                  בחרו תבנית מהרשימה שלמעלה, הוסיפו טקסט או צורה מהלוח שבצד, או ייבאו קובץ קיים.
+                </p>
+              </div>
+            </div>
+          )}
           {totalDims && (
             <div
               // Stable hook for the UI regression suite: this readout is

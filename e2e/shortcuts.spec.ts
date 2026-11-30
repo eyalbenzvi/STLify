@@ -100,6 +100,8 @@ test.describe("keyboard shortcuts", () => {
 
     // …and survives a reload (stored locally).
     await page.reload({ waitUntil: "networkidle" });
+    // A reload opens the empty design again; bring the sample back.
+    await page.getByLabel("בחירת תבנית").selectOption("namePlate");
     await expect(page.getByTestId("viewport-dimensions")).toBeVisible({ timeout: 60_000 });
     await page.keyboard.press("KeyT");
     await expect(

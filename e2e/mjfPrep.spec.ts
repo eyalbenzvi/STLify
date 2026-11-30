@@ -77,6 +77,10 @@ test("asks about units, checks, lightens, drains, analyses and exports", async (
   expect(hollow).toBeLessThan(before * 0.9);
   await expect(page.getByTestId("kpi-trapped")).toBeVisible();
   await expect(page.getByTestId("kpi-status")).toContainText("חוסמות");
+  // "There are problems" is a link to the problems themselves.
+  await page.getByTestId("kpi-status").click();
+  await expect(page.getByTestId("prep-finding-trappedPowder")).toBeVisible();
+  await page.getByTestId("step-improve").click();
 
   // Where the holes will go is shown BEFORE drilling, and a hole can be
   // added by clicking the part.
@@ -96,7 +100,23 @@ test("asks about units, checks, lightens, drains, analyses and exports", async (
   await expect(page.getByTestId("prep-history")).toContainText("חורי ניקוז", { timeout: 120_000 });
   await expect(page.getByTestId("kpi-trapped")).toHaveCount(0);
   await expect(page.getByTestId("kpi-status")).not.toContainText("חוסמות");
-  expect(await grams(page)).toBeLessThan(hollow);
+  const drained = await grams(page);
+  expect(drained).toBeLessThan(hollow);
+
+  // Drilled holes stay editable: remove the clicked one and update. The
+  // part is re-cut from before the drilling, so it gains that material back
+  // and the history still shows ONE drain step.
+  await expect(page.getByTestId("prep-drain-status")).toContainText("קדוחים בחלק");
+  await expect(page.getByTestId("prep-drain")).toBeDisabled();
+  await page.getByTestId("prep-drain-hole-remove").last().click();
+  await expect(page.getByTestId("prep-drain")).toHaveText("עדכן את החורים בחלק");
+  await page.getByTestId("prep-drain").click();
+  await expect(page.getByTestId("prep-drain")).toHaveText("החורים מעודכנים", { timeout: 120_000 });
+  // One hole fewer can only leave more material (the clicked hole may be
+  // small enough to round away at 0.1 g).
+  expect(await grams(page)).toBeGreaterThanOrEqual(drained);
+  await expect(page.getByTestId("prep-history").locator("li")).toHaveCount(3);
+  await expect(page.getByTestId("prep-drain-list").locator("li")).toHaveCount(2);
 
   // Undo returns to the hollow-but-sealed state.
   await page.getByTestId("prep-undo").click();

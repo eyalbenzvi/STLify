@@ -52,6 +52,8 @@ test.describe("design library", () => {
 
     // RELOAD — the library must survive the session.
     await page.reload({ waitUntil: "networkidle" });
+    // A reload opens the empty design again; bring the sample back.
+    await page.getByLabel("בחירת תבנית").selectOption("namePlate");
     await expect(page.getByTestId("viewport-dimensions")).toBeVisible({ timeout: 60_000 });
 
     // Load the design (latest version): the 60mm box replaces the default

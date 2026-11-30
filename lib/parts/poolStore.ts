@@ -67,3 +67,5 @@ export async function storeDelete(key: string): Promise<void> {
 
 export const NEST_POOL_KEY = "nest-pool-v1";
 export const PREP_HANDOFF_KEY = "prep-handoff-v1";
+/** A part edited in part preparation, on its way back to the nesting list. */
+export const PREP_RETURN_KEY = "prep-return-v1";

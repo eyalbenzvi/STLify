@@ -30,7 +30,7 @@ import {
 } from "@/lib/mjf/profiles";
 import { UNIT_LABEL_HE, type LengthUnit, type UnitGuess } from "@/lib/mjf/units";
 import { loadStlBuffer, toMillimetres } from "@/lib/parts/intake";
-import { PREP_HANDOFF_KEY, storeDelete, storeGet } from "@/lib/parts/poolStore";
+import { PREP_HANDOFF_KEY, PREP_RETURN_KEY, storeDelete, storeGet, storeSet } from "@/lib/parts/poolStore";
 import {
   BOX_SIDES,
   BOX_SIDE_LABELS_HE,
@@ -54,6 +54,12 @@ import {
 
 type StepId = "load" | "check" | "improve" | "strength" | "export";
 type Vec3 = { x: number; y: number; z: number };
+/** One drain hole in the editable list. */
+type HoleSpec =
+  | { id: number; kind: "auto"; hole: DrainHole; diameterMm: number }
+  | { id: number; kind: "manual"; point: Vec3; normal: Vec3; diameterMm: number };
+let holeId = 1;
+
 type Overlay = "none" | "thin" | "thick" | "stress";
 
 interface HistoryEntry {
@@ -153,11 +159,20 @@ export function PrepModule() {
   const [latticeWallMm, setLatticeWallMm] = useState(DEFAULT_PREP.latticeWallMm);
   const [targetGrams, setTargetGrams] = useState(0);
   const [drainSides, setDrainSides] = useState<DrainSide[]>(["z-", "z+"]);
-  /** Automatic holes as last previewed; null until the user asks to see them. */
-  const [plannedHoles, setPlannedHoles] = useState<DrainHole[] | null>(null);
-  /** Spots the user clicked on the part. */
-  const [manualHoles, setManualHoles] = useState<{ point: Vec3; normal: Vec3 }[]>([]);
+  /**
+   * The drain holes of this part, as an editable list. Holes are cut into
+   * the mesh by a boolean, which cannot be undone hole by hole — so the mesh
+   * from BEFORE drilling is kept, and any change to the list re-drills the
+   * whole set from it. That is what makes a hole removable or resizable
+   * after the fact.
+   */
+  const [holeSpecs, setHoleSpecs] = useState<HoleSpec[]>([]);
+  const [drainBase, setDrainBase] = useState<MeshData | null>(null);
+  /** The list differs from what is cut into the part. */
+  const [drainDirty, setDrainDirty] = useState(false);
   const [picking, setPicking] = useState(false);
+  /** Set when the part came from the nesting list, to save it back there. */
+  const [origin, setOrigin] = useState<{ partId: string; name: string } | null>(null);
   const [drainDiameter, setDrainDiameter] = useState(DEFAULT_PREP.drainHoleDiameterMm);
 
   // Strength
@@ -244,9 +259,10 @@ export function PrepModule() {
   useEffect(() => {
     if (typeof window === "undefined" || !window.location.search.includes("handoff")) return;
     let alive = true;
-    void storeGet<{ name: string; rawMesh: MeshData; unit: LengthUnit }>(PREP_HANDOFF_KEY).then((h) => {
+    void storeGet<{ name: string; rawMesh: MeshData; unit: LengthUnit; partId?: string }>(PREP_HANDOFF_KEY).then((h) => {
       if (!alive || !h) return;
       void storeDelete(PREP_HANDOFF_KEY);
+      if (h.partId) setOrigin({ partId: h.partId, name: h.name });
       void accept(h.name, h.rawMesh, h.unit);
     });
     return () => {
@@ -256,27 +272,37 @@ export function PrepModule() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** Commit a changed mesh: push history, re-check. */
+  const resetDrain = useCallback(() => {
+    setHoleSpecs([]);
+    setDrainBase(null);
+    setDrainDirty(false);
+    setPicking(false);
+  }, []);
+
+  /**
+   * Commit a changed mesh: push history (or replace its last entry), re-check.
+   * `keepDrain` is for the drain tool itself, which manages its own state.
+   */
   const commit = useCallback(
     async (
       labelHe: string,
       next: MeshData,
-      note?: (report: PartReport | null) => { tone: "ok" | "warn"; text: string }
+      note?: (report: PartReport | null) => { tone: "ok" | "warn"; text: string },
+      options: { replaceLast?: boolean; keepDrain?: boolean } = {}
     ) => {
       setMesh(next);
       setStrength(null);
       setOverlay("none");
-      // Planned and clicked holes belong to the previous geometry.
-      setPlannedHoles(null);
-      setManualHoles([]);
-      setPicking(false);
+      // Planned and drilled holes belong to the previous geometry.
+      if (!options.keepDrain) resetDrain();
       const r = await runCheck(next, materialId);
-      setHistory((h) => [...h, { labelHe, mesh: next, weightGrams: r?.weightGrams ?? 0 }]);
+      const entry = { labelHe, mesh: next, weightGrams: r?.weightGrams ?? 0 };
+      setHistory((h) => (options.replaceLast ? [...h.slice(0, -1), entry] : [...h, entry]));
       // The note is written AFTER the re-check, so it can only claim what
       // the new geometry actually shows.
       if (note) setMessage(note(r));
     },
-    [runCheck, materialId]
+    [runCheck, materialId, resetDrain]
   );
 
   const undo = useCallback(async () => {
@@ -286,12 +312,10 @@ export function PrepModule() {
     setMesh(previous.mesh);
     setStrength(null);
     setOverlay("none");
-    setPlannedHoles(null);
-    setManualHoles([]);
-    setPicking(false);
+    resetDrain();
     await runCheck(previous.mesh, materialId);
     setMessage({ tone: "info", text: "הפעולה האחרונה בוטלה." });
-  }, [history, runCheck, materialId]);
+  }, [history, runCheck, materialId, resetDrain]);
 
   const repair = async (): Promise<void> => {
     if (!mesh) return;
@@ -339,36 +363,110 @@ export function PrepModule() {
     }
   };
 
-  const drainInput = () => ({
-    sides: drainSides,
-    diameterMm: drainDiameter,
-    passageMm: DEFAULT_DESIGN_RULES.minPowderPassageMm,
-  });
+  /** Plan automatic holes on the un-drilled part. Returns the new list. */
+  const suggestHoles = async (): Promise<HoleSpec[] | null> => {
+    const base = drainBase ?? mesh;
+    if (!base) return null;
+    const r = await run("מאתר היכן לקדוח", (o) =>
+      runMjfJob(
+        "drainPlan",
+        { mesh: base, sides: drainSides, diameterMm: drainDiameter, passageMm: DEFAULT_DESIGN_RULES.minPowderPassageMm },
+        o
+      )
+    );
+    if (!r) return null;
+    // Automatic holes are replaced as a set; clicked ones are the user's.
+    const next: HoleSpec[] = [
+      ...r.holes.map((hole) => ({ id: holeId++, kind: "auto" as const, hole, diameterMm: hole.diameterMm })),
+      ...holeSpecs.filter((h) => h.kind === "manual"),
+    ];
+    setHoleSpecs(next);
+    setDrainDirty(true);
+    return next;
+  };
 
   const previewDrain = async (): Promise<void> => {
-    if (!mesh) return;
-    const r = await run("מאתר היכן לקדוח", (o) => runMjfJob("drainPlan", { mesh, ...drainInput() }, o));
-    if (!r) return;
-    setPlannedHoles(r.holes);
+    const next = await suggestHoles();
+    if (!next) return;
+    const auto = next.filter((h) => h.kind === "auto").length;
     setMessage(
-      r.holes.length === 0
+      auto === 0
         ? { tone: "info", text: "לא נמצא חלל שהאבקה כלואה בו. אם בכל זאת דרוש חור, הוסיפו אותו בלחיצה על החלק." }
-        : { tone: "info", text: `${r.holes.length} חורים מסומנים באדום על החלק. שנו צדדים או קוטר כדי לעדכן, או לחצו ״קדח״.` }
+        : { tone: "info", text: `${auto} חורים מסומנים באדום על החלק. אפשר לשנות קוטר, להסיר חור או להוסיף חור בלחיצה, ואז לקדוח.` }
+    );
+  };
+
+  /** Cut the current list into the part (always from the un-drilled mesh). */
+  const drillHoles = async (specs: HoleSpec[]): Promise<void> => {
+    const base = drainBase ?? mesh;
+    if (!base) return;
+    const wasDrilled = drainBase !== null;
+    if (specs.length === 0) {
+      if (!wasDrilled) return;
+      // Every hole removed: the part goes back to how it was before drilling.
+      setDrainBase(null);
+      setDrainDirty(false);
+      setHistory((h) => h.slice(0, -1));
+      setMesh(base);
+      setStrength(null);
+      await runCheck(base, materialId);
+      setMessage({ tone: "info", text: "כל חורי הניקוז הוסרו." });
+      return;
+    }
+    const r = await run("קודח חורי ניקוז", (o) =>
+      runMjfJob(
+        "drain",
+        {
+          mesh: base,
+          holes: specs.flatMap((h) => (h.kind === "auto" ? [{ ...h.hole, diameterMm: h.diameterMm }] : [])),
+          manual: specs.flatMap((h) => (h.kind === "manual" ? [{ point: h.point, normal: h.normal, diameterMm: h.diameterMm }] : [])),
+        },
+        o
+      )
+    );
+    if (!r) return;
+    setDrainBase(base);
+    setDrainDirty(false);
+    setPicking(false);
+    await commit(
+      `${r.holes.length} חורי ניקוז`,
+      r.mesh,
+      () => ({
+        tone: r.warningsHe.length ? "warn" : "ok",
+        text: r.warningsHe.length
+          ? r.warningsHe.join(" ")
+          : `${r.holes.length} חורים קדוחים בחלק, ולא נשאר חלל סגור. אפשר עדיין לשנות או להסיר כל חור.`,
+      }),
+      { replaceLast: wasDrilled, keepDrain: true }
     );
   };
 
   const drain = async (): Promise<void> => {
-    if (!mesh) return;
-    const r = await run("קודח חורי ניקוז", (o) => runMjfJob("drain", { mesh, ...drainInput(), manual: manualHoles }, o));
-    if (!r) return;
-    if (r.holes.length === 0) {
-      setMessage({ tone: "info", text: r.warningsHe[0] ?? "לא נקדחו חורים." });
-      return;
+    let specs = holeSpecs;
+    // One-click path: nothing planned yet, so plan first.
+    if (specs.length === 0 && drainBase === null) {
+      const planned = await suggestHoles();
+      if (!planned) return;
+      if (planned.length === 0) {
+        setMessage({ tone: "info", text: "לא נמצא חלל שהאבקה כלואה בו, ולכן לא נקדחו חורים. אפשר להוסיף חור ידנית בלחיצה על החלק." });
+        return;
+      }
+      specs = planned;
     }
-    await commit(`${r.holes.length} חורי ניקוז בקוטר ${drainDiameter} מ״מ`, r.mesh, () => ({
-      tone: r.warningsHe.length ? "warn" : "ok",
-      text: r.warningsHe.length ? r.warningsHe.join(" ") : `נקדחו ${r.holes.length} חורים, ולא נשאר חלל סגור.`,
-    }));
+    await drillHoles(specs);
+  };
+
+  const editHole = (id: number, patch: { diameterMm?: number } | null): void => {
+    setHoleSpecs((list) => (patch === null ? list.filter((h) => h.id !== id) : list.map((h) => (h.id === id ? { ...h, ...patch } : h))));
+    setDrainDirty(true);
+  };
+
+  /** Hand the part back to the nesting list it came from. */
+  const saveToNest = async (): Promise<void> => {
+    if (!mesh || !origin) return;
+    const ok = await storeSet(PREP_RETURN_KEY, { partId: origin.partId, name: origin.name, mesh });
+    if (ok) window.location.href = "/mjf-nest";
+    else setMessage({ tone: "error", text: "לא ניתן לשמור חזרה לרשימת הקינון (האחסון המקומי חסום). הורידו את ה-STL וטענו אותו שם." });
   };
 
   const analyze = async (): Promise<void> => {
@@ -390,21 +488,22 @@ export function PrepModule() {
 
   const markers = useMemo<ViewerMarker[]>(() => {
     const out: ViewerMarker[] = [];
-    for (const h of plannedHoles ?? []) {
-      out.push({ fromMm: h.fromMm, direction: h.direction, lengthMm: h.lengthMm, diameterMm: h.diameterMm });
-    }
-    for (const m of manualHoles) {
-      // A stub through the clicked spot; the real depth is measured when drilling.
-      const d = drainDiameter;
-      out.push({
-        fromMm: { x: m.point.x - m.normal.x * d * 1.5, y: m.point.y - m.normal.y * d * 1.5, z: m.point.z - m.normal.z * d * 1.5 },
-        direction: m.normal,
-        lengthMm: d * 3,
-        diameterMm: d,
-      });
+    for (const h of holeSpecs) {
+      if (h.kind === "auto") {
+        out.push({ fromMm: h.hole.fromMm, direction: h.hole.direction, lengthMm: h.hole.lengthMm, diameterMm: h.diameterMm });
+      } else {
+        // A stub through the clicked spot; the real depth is measured when drilling.
+        const d = h.diameterMm;
+        out.push({
+          fromMm: { x: h.point.x - h.normal.x * d * 1.5, y: h.point.y - h.normal.y * d * 1.5, z: h.point.z - h.normal.z * d * 1.5 },
+          direction: h.normal,
+          lengthMm: d * 3,
+          diameterMm: d,
+        });
+      }
     }
     return out;
-  }, [plannedHoles, manualHoles, drainDiameter]);
+  }, [holeSpecs]);
 
   const orientation = useMemo(() => (mesh ? adviseOrientation(mesh) : null), [mesh]);
   const original = history[0] ?? null;
@@ -641,7 +740,6 @@ export function PrepModule() {
                     data-testid={`prep-drain-side-${side.id}`}
                     onChange={(e) => {
                       setDrainSides((list) => (e.target.checked ? [...list, side.id] : list.filter((x) => x !== side.id)));
-                      setPlannedHoles(null);
                     }}
                   />
                   {side.labelHe}
@@ -650,20 +748,17 @@ export function PrepModule() {
             </div>
           </fieldset>
           <NumberInput
-            labelHe="קוטר החור"
+            labelHe="קוטר לחורים חדשים"
             unitHe="מ״מ"
             value={drainDiameter}
             min={DEFAULT_PREP.minDrainHoleDiameterMm}
             max={20}
             step={0.5}
-            onChange={(v) => {
-              setDrainDiameter(v);
-              setPlannedHoles(null);
-            }}
+            onChange={setDrainDiameter}
           />
           <div className="mt-3 flex flex-wrap gap-2">
             <SecondaryButton onClick={() => void previewDrain()} disabled={busy || !mesh || drainSides.length === 0} testId="prep-drain-preview">
-              הצג על החלק היכן ייקדחו
+              הצע חורים והצג על החלק
             </SecondaryButton>
             <SecondaryButton onClick={() => setPicking((v) => !v)} disabled={busy || !mesh} testId="prep-drain-pick">
               {picking ? "סיום הוספה ידנית" : "הוסף חור בלחיצה על החלק"}
@@ -674,35 +769,57 @@ export function PrepModule() {
               לחצו על החלק במקום שבו רוצים חור. החור נקדח בניצב למשטח, בעומק הדופן באותה נקודה.
             </p>
           )}
-          {(plannedHoles?.length || manualHoles.length) ? (
-            <ul className="mt-2 flex flex-col gap-1 text-sm" data-testid="prep-drain-list">
-              {(plannedHoles ?? []).map((h, i) => (
-                <li key={`a${i}`} className="flex justify-between rounded bg-slate-50 px-2 py-1">
-                  <span>חור אוטומטי {DRAIN_SIDES.find((d) => d.id === h.side)?.labelHe ?? ""}</span>
-                  <span className="text-slate-500" dir="ltr">{h.lengthMm.toFixed(0)} mm</span>
-                </li>
-              ))}
-              {manualHoles.map((_, i) => (
-                <li key={`m${i}`} className="flex items-center justify-between rounded bg-slate-50 px-2 py-1">
-                  <span>חור ידני {i + 1}</span>
-                  <button
-                    type="button"
-                    className="text-xs text-red-600 underline"
-                    onClick={() => setManualHoles((list) => list.filter((_m, n) => n !== i))}
-                  >
-                    הסר
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
+          {holeSpecs.length > 0 && (
+            <>
+              <p className="mt-3 text-xs text-slate-500" data-testid="prep-drain-status">
+                {drainBase === null
+                  ? "החורים מתוכננים ועדיין לא נקדחו."
+                  : drainDirty
+                    ? "הרשימה שונתה. לחצו ״עדכן״ כדי להחיל את השינוי על החלק."
+                    : "החורים האלה קדוחים בחלק. אפשר לשנות קוטר או להסיר חור בכל רגע."}
+              </p>
+              <ul className="mt-1 flex flex-col gap-1 text-sm" data-testid="prep-drain-list">
+                {holeSpecs.map((h, i) => (
+                  <li key={h.id} className="flex items-center gap-2 rounded bg-slate-50 px-2 py-1.5">
+                    <span className="flex-1">
+                      {h.kind === "auto"
+                        ? `חור אוטומטי ${DRAIN_SIDES.find((d) => d.id === h.hole.side)?.labelHe ?? ""}`
+                        : `חור ידני ${holeSpecs.slice(0, i + 1).filter((x) => x.kind === "manual").length}`}
+                    </span>
+                    <label className="flex items-center gap-1 text-xs text-slate-500">
+                      <span>קוטר</span>
+                      <select
+                        aria-label={`קוטר חור ${i + 1}`}
+                        className="rounded border border-slate-300 bg-white px-1 py-0.5 text-xs"
+                        value={h.diameterMm}
+                        data-testid="prep-drain-hole-diameter"
+                        onChange={(e) => editHole(h.id, { diameterMm: Number(e.target.value) })}
+                      >
+                        {[...new Set([2, 3, 4, 5, 6, 8, 10, h.diameterMm])].sort((a, b) => a - b).map((d) => (
+                          <option key={d} value={d}>{d} מ״מ</option>
+                        ))}
+                      </select>
+                    </label>
+                    <button type="button" className="text-xs text-red-600 underline" data-testid="prep-drain-hole-remove" onClick={() => editHole(h.id, null)}>
+                      הסר
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {drainBase !== null && holeSpecs.length === 0 && (
+            <p className="mt-3 text-xs text-amber-700" data-testid="prep-drain-status">
+              כל החורים הוסרו מהרשימה. לחצו ״עדכן״ כדי להחזיר את החלק למצבו לפני הקידוח.
+            </p>
+          )}
           <div className="mt-3">
             <PrimaryButton
-              onClick={() => void drain()}
-              disabled={busy || !mesh || (drainSides.length === 0 && manualHoles.length === 0)}
+              onClick={() => void (drainBase !== null ? drillHoles(holeSpecs) : drain())}
+              disabled={busy || !mesh || (drainBase !== null ? !drainDirty : drainSides.length === 0 && holeSpecs.length === 0)}
               testId="prep-drain"
             >
-              קדח חורי ניקוז
+              {drainBase === null ? "קדח חורי ניקוז" : drainDirty ? "עדכן את החורים בחלק" : "החורים מעודכנים"}
             </PrimaryButton>
           </div>
         </section>
@@ -845,7 +962,12 @@ export function PrepModule() {
       <div className="flex flex-col gap-3">
         {note}
         {report && !report.printable && (
-          <Notice tone="error">נשארו {report.errorCount} בעיות חוסמות. אפשר להוריד את הקובץ, אבל הוא אינו מוכן להדפסה.</Notice>
+          <Notice tone="error">
+            נשארו {report.errorCount} בעיות חוסמות. אפשר להוריד את הקובץ, אבל הוא אינו מוכן להדפסה.{" "}
+            <button type="button" className="font-bold underline" data-testid="prep-export-see-problems" onClick={() => setStep("check")}>
+              הצג את הבעיות
+            </button>
+          </Notice>
         )}
         <table className="w-full border-collapse text-sm" data-testid="prep-before-after">
           <thead>
@@ -894,6 +1016,11 @@ export function PrepModule() {
             </details>
           </div>
         )}
+        {origin && (
+          <PrimaryButton onClick={() => void saveToNest()} disabled={!mesh || busy} testId="prep-save-to-nest">
+            שמור וחזור לרשימת הקינון
+          </PrimaryButton>
+        )}
         <PrimaryButton
           testId="prep-download"
           disabled={!mesh}
@@ -913,11 +1040,24 @@ export function PrepModule() {
   return (
     <ModuleShell
       current="/mjf-prep"
-      titleHe="הכנת חלק · HP Jet Fusion 5620"
+      titleHe="HP Jet Fusion 5620"
       steps={steps}
       activeStep={step}
       onStep={(id) => setStep(id as StepId)}
       headerExtra={
+        <>
+        {origin && (
+          <button
+            type="button"
+            onClick={() => void saveToNest()}
+            disabled={!mesh || busy}
+            data-testid="prep-save-to-nest-header"
+            title={`החלק נפתח מרשימת הקינון: ${origin.name}`}
+            className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:bg-slate-300"
+          >
+            שמור וחזור לקינון
+          </button>
+        )}
         <label className="flex items-center gap-2 text-sm">
           <span className="text-slate-500">חומר</span>
           <select
@@ -936,6 +1076,7 @@ export function PrepModule() {
             ))}
           </select>
         </label>
+        </>
       }
       panel={panel}
       view={
@@ -947,7 +1088,14 @@ export function PrepModule() {
               frame="part"
               frameKey={frameKey}
               markers={step === "improve" ? markers : undefined}
-              onPick={picking && step === "improve" ? (point, normal) => setManualHoles((list) => [...list, { point, normal }]) : undefined}
+              onPick={
+                picking && step === "improve"
+                  ? (point, normal) => {
+                      setHoleSpecs((list) => [...list, { id: holeId++, kind: "manual", point, normal, diameterMm: drainDiameter }]);
+                      setDrainDirty(true);
+                    }
+                  : undefined
+              }
             />
             {overlay !== "none" && (
               <div className="pointer-events-none absolute bottom-3 start-3 rounded-md bg-white/90 px-3 py-2 text-xs shadow" data-testid="prep-legend">
@@ -968,7 +1116,14 @@ export function PrepModule() {
             <Kpi labelHe="משקל" value={`${g1(report.weightGrams)} ג׳`} testId="kpi-weight" />
             {report.trappedPowderGrams > 0 && <Kpi labelHe="אבקה כלואה" value={`+${g1(report.trappedPowderGrams)} ג׳`} tone="error" testId="kpi-trapped" />}
             <Kpi labelHe="נפח" value={`${(report.mass.volumeMm3 / 1000).toFixed(1)} סמ״ק`} testId="kpi-volume" />
-            <Kpi labelHe="מצב" value={report.printable ? (report.warnCount ? `${report.warnCount} הערות` : "מוכן") : `${report.errorCount} חוסמות`} tone={weightTone} testId="kpi-status" />
+            <Kpi
+              labelHe="מצב"
+              value={report.printable ? (report.warnCount ? `${report.warnCount} הערות` : "מוכן") : `${report.errorCount} חוסמות`}
+              tone={weightTone}
+              testId="kpi-status"
+              titleHe="הצג את הממצאים"
+              onClick={report.errorCount + report.warnCount > 0 ? () => setStep("check") : undefined}
+            />
           </>
         ) : (
           <span className="text-slate-400">טענו חלק כדי לראות משקל, נפח ומצב</span>

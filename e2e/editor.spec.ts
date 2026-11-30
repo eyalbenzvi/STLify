@@ -23,6 +23,15 @@ import {
 } from "./helpers";
 
 test.describe("editor boot", () => {
+  test("opens on an empty design, with the other modules one click away", async ({ page }) => {
+    await page.goto("/", { waitUntil: "networkidle" });
+    await expect(page.getByTestId("editor-empty-state")).toBeVisible();
+    await expect(page.getByTestId("viewport-dimensions")).toBeHidden();
+    await expect(page.getByTestId("nav-mjf-prep")).toBeVisible();
+    await expect(page.getByTestId("nav-mjf-nest")).toBeVisible();
+    await expect(page.getByTestId("nav-editor")).toHaveAttribute("aria-current", "page");
+  });
+
   test("loads with a working model and no errors", async ({ page }) => {
     const assertSilent = watchForErrors(page);
     await openEditor(page);
@@ -254,9 +263,10 @@ test.describe("history", () => {
     await addPrimitive(page, "תיבה");
     const withBox = await readDimensions(page);
 
-    // The oldest entry in the list is the original document state.
+    // The oldest entry is the empty design the editor opens on; the one
+    // after it is the loaded sample, before the box was added.
     const entries = page.locator("ol li button");
-    await entries.first().click();
+    await entries.nth(1).click();
     const reverted = await waitForModelChange(page, withBox);
     expect(reverted).not.toBe(withBox);
   });
