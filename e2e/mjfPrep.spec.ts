@@ -249,3 +249,29 @@ test("rotate the part, see what a load case holds and loads, and send the part o
   await page.getByTestId("nest-clear-confirm").click();
   assertQuiet();
 });
+
+test("a reload brings back the part and the work done on it", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openPrep(page);
+  await page.getByTestId("prep-file-input").setInputFiles(sample("trimesh_featuretype.stl"));
+  await page.getByTestId("prep-unit-accept").click();
+  await expect(page.getByTestId("prep-readiness")).toBeVisible({ timeout: 90_000 });
+  const before = await grams(page);
+
+  await page.getByTestId("prep-fix-thickSection").click();
+  await page.getByTestId("prep-lighten").click();
+  await expect(page.getByTestId("prep-message-ok").or(page.getByTestId("prep-message-warn"))).toContainText("נחסכו", { timeout: 120_000 });
+  const hollow = await grams(page);
+  expect(hollow).toBeLessThan(before * 0.9);
+
+  await page.waitForTimeout(1500);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  // The hollowed part, in millimetres, without being asked about units again.
+  await expect(page.getByTestId("prep-message-info")).toContainText("שוחזרה העבודה", { timeout: 90_000 });
+  // It reopens on the step it was left on; the hollowed weight is back.
+  await expect(page.getByTestId("prep-lighten")).toBeVisible();
+  expect(await grams(page)).toBeCloseTo(hollow, 0);
+  await page.getByTestId("step-check").click();
+  await expect(page.getByTestId("prep-dims")).toContainText("127.0");
+  assertQuiet();
+});

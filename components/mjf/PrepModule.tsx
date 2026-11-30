@@ -11,6 +11,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useWakeLock } from "@/lib/ui/useWakeLock";
 import type { MeshData } from "@/lib/geometry/meshData";
 import { downloadBlob } from "@/lib/export/download";
 import { meshDataToBinaryStl } from "@/lib/export/stlData";
@@ -38,6 +39,7 @@ import {
   NEST_POOL_KEY,
   PREP_HANDOFF_KEY,
   PREP_RETURN_KEY,
+  PREP_SESSION_KEY,
   storeDelete,
   storeGet,
   storeSet,
@@ -77,6 +79,20 @@ let holeId = 1;
 
 type Overlay = "none" | "thin" | "thick" | "gap" | "stress" | "regions";
 type Message = { tone: "error" | "warn" | "info" | "ok"; text: string; action?: "drain" };
+
+interface PrepSession {
+  name: string;
+  source: { rawMesh: MeshData; unit: LengthUnit };
+  mesh: MeshData;
+  history: HistoryEntry[];
+  origin: { partId: string; name: string } | null;
+  holeSpecs: HoleSpec[];
+  drainBase: MeshData | null;
+  drainDirty: boolean;
+  upChoice: number;
+  step: StepId;
+  materialId: string;
+}
 
 interface HistoryEntry {
   labelHe: string;
@@ -266,8 +282,9 @@ export function PrepModule() {
     return () => clearTimeout(timer);
   }, [materialId, rates, restored]);
 
-  // Leaving with unsaved changes loses them: there is no document to reopen.
-  const dirty = history.length > 1;
+  // The work itself is saved on the device; what leaving still loses is a
+  // calculation in progress.
+  const dirty = job !== null;
   useEffect(() => {
     if (!dirty) return;
     const guard = (e: BeforeUnloadEvent): void => e.preventDefault();
@@ -363,12 +380,80 @@ export function PrepModule() {
     [accept]
   );
 
+  // The part being worked on is kept on the device, so a reload, a closed
+  // tab or a phone that froze the page comes back to the same place.
+  const [sessionReady, setSessionReady] = useState(false);
+  const restoreSession = useCallback(async (): Promise<void> => {
+    const saved = await storeGet<PrepSession>(PREP_SESSION_KEY);
+    if (saved?.mesh && saved.source) {
+      setName(saved.name);
+      setSource(saved.source);
+      setMesh(saved.mesh);
+      setHistory(saved.history ?? []);
+      setOrigin(saved.origin ?? null);
+      setHoleSpecs(saved.holeSpecs ?? []);
+      setDrainBase(saved.drainBase ?? null);
+      setDrainDirty(saved.drainDirty ?? false);
+      setUpChoice(saved.upChoice ?? -1);
+      if (saved.materialId) setMaterialId(saved.materialId);
+      setFrameKey(String(Date.now()));
+      // Results of the strength step are not kept; it reopens on the check.
+      setStepRaw(saved.step === "strength" || saved.step === "load" ? "check" : saved.step);
+      setSessionReady(true);
+      await runCheck(saved.mesh, saved.materialId ?? materialId);
+      setMessage({ tone: "info", text: `שוחזרה העבודה על ״${saved.name}״ מהפעם הקודמת. היא נשמרת במכשיר הזה בלבד.` });
+      return;
+    }
+    setSessionReady(true);
+    // Deliberately not reactive: this runs once, on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const busy = job !== null;
+  const pendingSession = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!sessionReady || busy) return;
+    if (!mesh || !source) {
+      pendingSession.current = null;
+      // A new file waiting for its units is not a reason to forget the old one.
+      return;
+    }
+    const save = (): void => {
+      pendingSession.current = null;
+      void storeSet(PREP_SESSION_KEY, {
+        name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId,
+      } satisfies PrepSession);
+    };
+    pendingSession.current = save;
+    const timer = setTimeout(save, 700);
+    return () => clearTimeout(timer);
+  }, [sessionReady, busy, name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId]);
+  useEffect(() => {
+    const flush = (): void => {
+      if (document.visibilityState === "hidden") pendingSession.current?.();
+    };
+    document.addEventListener("visibilitychange", flush);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", flush);
+      window.removeEventListener("pagehide", flush);
+    };
+  }, []);
+  // A phone that locks its screen freezes the calculation.
+  useWakeLock(busy);
+
   // A part handed over from the nesting table or from the editor.
   useEffect(() => {
-    if (typeof window === "undefined" || !window.location.search.includes("handoff")) return;
+    if (typeof window === "undefined") return;
+    type Handoff = { name: string; rawMesh: MeshData; unit: LengthUnit; partId?: string; materialId?: string };
+    const arriving = window.location.search.includes("handoff");
     let alive = true;
-    void storeGet<{ name: string; rawMesh: MeshData; unit: LengthUnit; partId?: string; materialId?: string }>(PREP_HANDOFF_KEY).then((h) => {
-      if (!alive || !h) return;
+    void (arriving ? storeGet<Handoff>(PREP_HANDOFF_KEY) : Promise.resolve<Handoff | undefined>(undefined)).then((h) => {
+      if (!alive) return;
+      // The hand-off is read once; a reload of the same address finds it
+      // gone and continues from the saved session instead.
+      if (!h) return void restoreSession();
+      setSessionReady(true);
       void storeDelete(PREP_HANDOFF_KEY);
       if (h.partId) setOrigin({ partId: h.partId, name: h.name });
       // The part is checked in the material of the list it came from.
@@ -696,7 +781,6 @@ export function PrepModule() {
     { id: "export", labelHe: "ייצוא", enabled: !!report, done: false },
   ];
 
-  const busy = job !== null;
   const progress = job && (
     <JobProgress fraction={job.fraction} labelHe={job.labelHe} onCancel={() => handle.current?.cancel()} />
   );

@@ -275,7 +275,14 @@ test("a debug file downloaded from the result replays headlessly to the same bui
   await page.getByTestId("nest-start").click();
   await expect(page.getByTestId("nest-summary")).toContainText("שובצו 5 מתוך 5", { timeout: 120_000 });
 
-  await page.getByTestId("nest-debug").locator("summary").click();
+  // A reload (or a phone that froze the page) must not cost the result:
+  // it comes back with the list, and the debug file is still on offer.
+  await page.waitForTimeout(1500);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("nest-summary")).toContainText("שובצו 5 מתוך 5", { timeout: 30_000 });
+  await expect(page.getByTestId("kpi-parts")).toHaveText("5");
+  await expect(page.getByTestId("nest-debug")).toBeVisible();
+
   const download = page.waitForEvent("download");
   await page.getByTestId("nest-debug-download").click();
   const file = testInfo.outputPath("nest-debug.zip");

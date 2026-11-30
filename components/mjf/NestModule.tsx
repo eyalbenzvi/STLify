@@ -31,7 +31,8 @@ import {
   type MjfNestSettings,
 } from "@/lib/mjf/profiles";
 import { renderThumbnail } from "@/lib/mjf/thumbnail";
-import { buildNestDebugPackage, nestDebugSnapshot, type NestDebugInput } from "@/lib/nesting/debug";
+import { useWakeLock } from "@/lib/ui/useWakeLock";
+import { buildNestDebugPackage, nestDebugSnapshot } from "@/lib/nesting/debug";
 import { buildNestPackage } from "@/lib/nesting/exportBuild";
 import { buildId, buildReportHtml, partColor } from "@/lib/nesting/report";
 import type { NestPart, NestResult } from "@/lib/nesting/types";
@@ -40,6 +41,7 @@ import {
   MJF_PREFS_KEY,
   NEST_CONFIG_KEY,
   NEST_POOL_KEY,
+  NEST_RESULT_KEY,
   PREP_HANDOFF_KEY,
   PREP_RETURN_KEY,
   storeDelete,
@@ -113,7 +115,24 @@ function AreaChart({ area, stepMm, chamberArea, cursorMm }: { area: Float32Array
   );
 }
 
+/** What is remembered about the last run. */
+interface RunMeta {
+  settings: MjfNestSettings;
+  maxBuilds?: number;
+  materialId: string;
+}
+interface SavedRun {
+  result: NestResult;
+  /** True when this is a snapshot of a run that never finished. */
+  interrupted: boolean;
+  run: RunMeta | null;
+  jobName?: string;
+  exported?: number[];
+}
+
 export function NestModule() {
+  /** Settings of the run the current result came from, for the debug file. */
+  const runMeta = useRef<RunMeta | null>(null);
   const [step, setStepRaw] = useState<StepId>("parts");
   const [pool, setPool] = useState<PoolPart[]>([]);
   const [settings, setSettings] = useState<MjfNestSettings>(DEFAULT_NEST_SETTINGS);
@@ -157,11 +176,30 @@ export function NestModule() {
       storeGet<{ pool: PoolPart[]; settings?: MjfNestSettings; settingsVersion?: number; rates?: MjfCostRates; materialId?: string }>(NEST_POOL_KEY),
       storeGet<{ settings: MjfNestSettings; target?: ExportTarget; scope?: PlanScope }>(NEST_CONFIG_KEY),
       storeGet<{ materialId?: string; rates?: MjfCostRates }>(MJF_PREFS_KEY),
-    ]).then(([savedPool, config, prefs]) => {
+      storeGet<SavedRun>(NEST_RESULT_KEY),
+    ]).then(([savedPool, config, prefs, savedRun]) => {
       if (!alive) return;
       if (savedPool?.pool?.length) {
         setPool(savedPool.pool);
         setMessages([{ tone: "info", text: `שוחזרו ${HE.parts(savedPool.pool.length)} מהפעם הקודמת. הרשימה נשמרת במכשיר הזה בלבד.` }]);
+      }
+      // The last result comes back with the list it was made from. A result
+      // that mentions a part the list no longer has is stale and is dropped.
+      if (savedRun?.result && savedPool?.pool?.length) {
+        const known = new Set([...savedPool.pool.map((p) => p.id), ...(savedRun.result.nestedParts ?? []).map((p) => p.id)]);
+        const consistent = savedRun.result.builds.every((b) => b.placements.every((pl) => known.has(pl.partId)));
+        if (consistent && savedRun.result.builds.length > 0) {
+          setResult(savedRun.result);
+          runMeta.current = savedRun.run;
+          setJobName(savedRun.jobName ?? "");
+          setExported(savedRun.exported ?? []);
+          setStepRaw("result");
+          setMessages([
+            savedRun.interrupted
+              ? { tone: "warn", text: "הקינון הקודם נקטע לפני שהסתיים (המסך כבה או שהדף נסגר). מוצגת התוצאה החלקית שנשמרה; הריצו שוב כדי לקבל תוצאה מלאה." }
+              : { tone: "info", text: "שוחזרה תוצאת הקינון האחרונה. היא נשמרת במכשיר הזה עד שמשנים את הרשימה או מקננים מחדש." },
+          ]);
+        }
       }
       // Settings used to live inside the list record; read them from there
       // once, for lists saved before they moved.
@@ -197,6 +235,44 @@ export function NestModule() {
     }, 600);
     return () => clearTimeout(timer);
   }, [pool, restored]);
+
+  // The result is saved as it stands — every finished build while a run is
+  // still going, and the final plan after it — and once more the moment the
+  // page is hidden, which on a phone is the last chance before it is frozen.
+  const running = job !== null;
+  const lastResultSave = useRef(0);
+  const pendingSave = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!restored) return;
+    if (!result) {
+      pendingSave.current = null;
+      if (!running) void storeDelete(NEST_RESULT_KEY);
+      return;
+    }
+    const save = (): void => {
+      pendingSave.current = null;
+      lastResultSave.current = Date.now();
+      void storeSet(NEST_RESULT_KEY, { result, interrupted: running, run: runMeta.current, jobName, exported } satisfies SavedRun);
+    };
+    pendingSave.current = save;
+    // Mid-run snapshots arrive often and are large; one every few seconds.
+    const wait = running ? Math.max(0, 5000 - (Date.now() - lastResultSave.current)) : 500;
+    const timer = setTimeout(save, wait);
+    return () => clearTimeout(timer);
+  }, [result, running, jobName, exported, restored]);
+  useEffect(() => {
+    const flush = (): void => {
+      if (document.visibilityState === "hidden") pendingSave.current?.();
+    };
+    document.addEventListener("visibilitychange", flush);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", flush);
+      window.removeEventListener("pagehide", flush);
+    };
+  }, []);
+  // A phone that locks its screen freezes the calculation.
+  useWakeLock(running);
 
   useEffect(() => {
     if (!restored) return;
@@ -399,38 +475,35 @@ export function NestModule() {
     };
   }, [runStartedAt]);
 
-  /** Exactly what the last run was given, for the debug file. */
-  const lastRun = useRef<NestDebugInput | null>(null);
   const [debugNote, setDebugNote] = useState<string | null>(null);
+  /** The pool as the engine is given it. */
+  const runParts = useCallback(
+    (): NestPart[] =>
+      pool
+        .filter((p) => p.quantity > 0)
+        .map((p) => {
+          const d = derive(p);
+          return {
+            id: p.id,
+            name: p.name,
+            mesh: d.mesh,
+            quantity: p.quantity,
+            mandatory: p.mandatory,
+            priority: p.priority,
+            orientation: p.orientation,
+            sameOrientation: p.sameOrientation,
+            maxThicknessMm: typeof p.check === "object" ? p.check.maxSectionMm : undefined,
+            volumeMm3: d.volumeMm3,
+            orderRef: p.orderRef || undefined,
+          };
+        }),
+    [pool]
+  );
   const start = useCallback(() => {
     if (handle.current) return;
-    const parts: NestPart[] = pool
-      .filter((p) => p.quantity > 0)
-      .map((p) => {
-        const d = derive(p);
-        return {
-          id: p.id,
-          name: p.name,
-          mesh: d.mesh,
-          quantity: p.quantity,
-          mandatory: p.mandatory,
-          priority: p.priority,
-          orientation: p.orientation,
-          sameOrientation: p.sameOrientation,
-          maxThicknessMm: typeof p.check === "object" ? p.check.maxSectionMm : undefined,
-          volumeMm3: d.volumeMm3,
-          orderRef: p.orderRef || undefined,
-        };
-      });
+    const parts = runParts();
     if (parts.length === 0) return;
-    lastRun.current = {
-      parts,
-      machine,
-      settings,
-      maxBuilds: scope === "next" ? 1 : undefined,
-      materialId,
-      units: Object.fromEntries(pool.map((p) => [p.id, p.unit])),
-    };
+    runMeta.current = { settings, maxBuilds: scope === "next" ? 1 : undefined, materialId };
     setStepRaw("run");
     setResult(null);
     setActiveBuild(0);
@@ -466,7 +539,7 @@ export function NestModule() {
         handle.current = null;
         setJob(null);
       });
-  }, [pool, settings, scope, materialId]);
+  }, [runParts, settings, scope, materialId]);
 
   // --- Result --------------------------------------------------------------
   const build = result?.builds[Math.min(activeBuild, (result?.builds.length ?? 1) - 1)] ?? null;
@@ -572,22 +645,22 @@ export function NestModule() {
     });
 
   // --- Debug file ---------------------------------------------------------
-  const debugSnapshot = () => {
-    if (!lastRun.current) return null;
+  const debugInput = () => {
     const nav = navigator as Navigator & { deviceMemory?: number };
-    return nestDebugSnapshot(
-      {
-        ...lastRun.current,
-        app: { commit: process.env.NEXT_PUBLIC_COMMIT || null, page: window.location.pathname },
-        device: { userAgent: nav.userAgent, cores: nav.hardwareConcurrency, memoryGb: nav.deviceMemory },
-      },
-      result
-    );
+    const meta = runMeta.current;
+    return {
+      parts: runParts(),
+      machine,
+      settings: meta?.settings ?? settings,
+      maxBuilds: meta?.maxBuilds,
+      materialId: meta?.materialId ?? materialId,
+      units: Object.fromEntries(pool.map((p) => [p.id, p.unit])),
+      app: { commit: process.env.NEXT_PUBLIC_COMMIT || null, page: window.location.pathname },
+      device: { userAgent: nav.userAgent, cores: nav.hardwareConcurrency, memoryGb: nav.deviceMemory },
+    };
   };
   const copyDebug = async (): Promise<void> => {
-    const snap = debugSnapshot();
-    if (!snap) return setDebugNote("אין ריצה מתועדת. הריצו את הקינון שוב ואז נסו שנית.");
-    const text = JSON.stringify(snap);
+    const text = JSON.stringify(nestDebugSnapshot(debugInput(), result));
     try {
       await navigator.clipboard.writeText(text);
       setDebugNote("הנתונים הועתקו. הדביקו אותם בהודעה למפתח.");
@@ -597,23 +670,22 @@ export function NestModule() {
     }
   };
   const downloadDebug = async (): Promise<void> => {
-    const snap = debugSnapshot();
-    if (!snap || !lastRun.current) return setDebugNote("אין ריצה מתועדת. הריצו את הקינון שוב ואז נסו שנית.");
-    downloadBlob(await buildNestDebugPackage(snap, lastRun.current.parts), "nest-debug.zip");
+    const input = debugInput();
+    downloadBlob(await buildNestDebugPackage(nestDebugSnapshot(input, result), input.parts), "nest-debug.zip");
     setDebugNote("הקובץ nest-debug.zip ירד. הוא כולל את קובצי החלקים עצמם.");
   };
   const debugPanel = result ? (
-    <details className="rounded-md border border-slate-200 bg-white p-2 text-xs text-slate-600" data-testid="nest-debug">
-      <summary className="cursor-pointer font-medium text-slate-700">התוצאה נראית שגויה? קובץ דיבאג</summary>
+    <section className="rounded-md border border-slate-300 bg-slate-50 p-2 text-xs text-slate-600" data-testid="nest-debug">
+      <h3 className="text-sm font-bold text-slate-700">התוצאה נראית שגויה? קובץ דיבאג</h3>
       <p className="mt-1">
-        קובץ שמתעד בדיוק מה נכנס לקינון ומה יצא, כדי שאפשר יהיה לשחזר את הריצה. שום דבר לא נשלח אוטומטית.
+        מתעד בדיוק מה נכנס לקינון ומה יצא, כדי שאפשר יהיה לשחזר את הריצה. שום דבר לא נשלח אוטומטית.
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         <SecondaryButton onClick={() => void copyDebug()} testId="nest-debug-copy">העתק נתונים (בלי גאומטריה)</SecondaryButton>
         <SecondaryButton onClick={() => void downloadDebug()} testId="nest-debug-download">הורד קובץ מלא (כולל החלקים)</SecondaryButton>
       </div>
       {debugNote && <p className="mt-1 text-emerald-700" role="status">{debugNote}</p>}
-    </details>
+    </section>
   ) : null;
 
   const effectiveJob = jobName.trim() || defaultJobName(materialId);
@@ -699,7 +771,6 @@ export function NestModule() {
   };
 
   // --- Steps ---------------------------------------------------------------
-  const running = job !== null;
   const hasParts = included.length > 0;
   const hasBuilds = !!result && !running && result.builds.length > 0;
   const steps: StepDef[] = [
@@ -1013,6 +1084,7 @@ export function NestModule() {
             שובצו {result.placed} מתוך {result.requested} עותקים ב{result.builds.length === 1 ? "עוגה אחת" : `-${result.builds.length} עוגות`} ({(result.elapsedMs / 1000).toFixed(0)} שניות).
           </Notice>
         )}
+        {debugPanel}
         {result.unplaced.length > 0 && (
           <div>
             <h3 className="mb-1 text-sm font-bold text-slate-700">{waiting ? "נשארים בתור לעוגה הבאה" : "לא שובצו"}</h3>
@@ -1158,7 +1230,6 @@ export function NestModule() {
           המשך לייצוא
         </PrimaryButton>
         <SecondaryButton onClick={() => setStep("settings")}>שנה הגדרות וקנן מחדש</SecondaryButton>
-        {debugPanel}
       </div>
     );
   } else if (step === "export" && result) {
@@ -1168,6 +1239,7 @@ export function NestModule() {
     panel = (
       <div className="flex flex-col gap-3">
         {notes}
+        {debugPanel}
         <label className="flex flex-col gap-1 text-sm">
           <span className="text-slate-600">שם העבודה (מופיע בשמות הקבצים ובדף העוגה)</span>
           <input
