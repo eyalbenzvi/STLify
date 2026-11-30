@@ -281,7 +281,7 @@ test("a debug file downloaded from the result replays headlessly to the same bui
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("nest-summary")).toContainText("שובצו 5 מתוך 5", { timeout: 30_000 });
   await expect(page.getByTestId("kpi-parts")).toHaveText("5");
-  await expect(page.getByTestId("nest-debug")).toBeVisible();
+  await page.getByTestId("nest-debug").locator("summary").click();
 
   const download = page.waitForEvent("download");
   await page.getByTestId("nest-debug-download").click();

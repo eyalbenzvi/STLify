@@ -675,8 +675,8 @@ export function NestModule() {
     setDebugNote("הקובץ nest-debug.zip ירד. הוא כולל את קובצי החלקים עצמם.");
   };
   const debugPanel = result ? (
-    <section className="rounded-md border border-slate-300 bg-slate-50 p-2 text-xs text-slate-600" data-testid="nest-debug">
-      <h3 className="text-sm font-bold text-slate-700">התוצאה נראית שגויה? קובץ דיבאג</h3>
+    <details className="text-xs text-slate-500" data-testid="nest-debug">
+      <summary className="cursor-pointer">התוצאה נראית שגויה? קובץ דיבאג</summary>
       <p className="mt-1">
         מתעד בדיוק מה נכנס לקינון ומה יצא, כדי שאפשר יהיה לשחזר את הריצה. שום דבר לא נשלח אוטומטית.
       </p>
@@ -685,7 +685,7 @@ export function NestModule() {
         <SecondaryButton onClick={() => void downloadDebug()} testId="nest-debug-download">הורד קובץ מלא (כולל החלקים)</SecondaryButton>
       </div>
       {debugNote && <p className="mt-1 text-emerald-700" role="status">{debugNote}</p>}
-    </section>
+    </details>
   ) : null;
 
   const effectiveJob = jobName.trim() || defaultJobName(materialId);
@@ -1084,7 +1084,6 @@ export function NestModule() {
             שובצו {result.placed} מתוך {result.requested} עותקים ב{result.builds.length === 1 ? "עוגה אחת" : `-${result.builds.length} עוגות`} ({(result.elapsedMs / 1000).toFixed(0)} שניות).
           </Notice>
         )}
-        {debugPanel}
         {result.unplaced.length > 0 && (
           <div>
             <h3 className="mb-1 text-sm font-bold text-slate-700">{waiting ? "נשארים בתור לעוגה הבאה" : "לא שובצו"}</h3>
@@ -1230,6 +1229,7 @@ export function NestModule() {
           המשך לייצוא
         </PrimaryButton>
         <SecondaryButton onClick={() => setStep("settings")}>שנה הגדרות וקנן מחדש</SecondaryButton>
+        {debugPanel}
       </div>
     );
   } else if (step === "export" && result) {
@@ -1239,7 +1239,6 @@ export function NestModule() {
     panel = (
       <div className="flex flex-col gap-3">
         {notes}
-        {debugPanel}
         <label className="flex flex-col gap-1 text-sm">
           <span className="text-slate-600">שם העבודה (מופיע בשמות הקבצים ובדף העוגה)</span>
           <input
