@@ -120,7 +120,7 @@ function markSurface(grid: VoxelGrid, mesh: MeshData): void {
   }
 }
 
-/** Fill each axis-aligned run between its first and last set voxel. */
+/** Close concavities: fill voxels enclosed by the part along two or more axes. */
 function fillShadows(nx: number, ny: number, nz: number, data: Uint8Array): Uint8Array {
   const along = (stride: number, len: number, starts: () => Iterable<number>): Uint8Array => {
     const out = new Uint8Array(data.length);
@@ -147,7 +147,12 @@ function fillShadows(nx: number, ny: number, nz: number, data: Uint8Array): Uint
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) yield i + nx * j;
   });
   const out = new Uint8Array(data.length);
-  for (let i = 0; i < out.length; i++) out[i] = fx[i] & fy[i] & fz[i];
+  // Enclosed along at least two axes. Requiring all three would leave a
+  // through-hole open (nothing bounds it along its own axis), and a ring's
+  // hole is exactly the place this option exists to close.
+  for (let i = 0; i < out.length; i++) {
+    out[i] = (fx[i] & fy[i]) | (fy[i] & fz[i]) | (fx[i] & fz[i]);
+  }
   return out;
 }
 

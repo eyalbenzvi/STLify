@@ -533,7 +533,7 @@ export async function nestBuilds(
       if (options.maxIterations !== undefined && pass >= options.maxIterations) break;
       if (now() - buildStart >= budgetPerBuildMs) break;
       // Nothing left over means a different order cannot place more.
-      if (best.placed.length === pool.length && best.topVoxel <= 1) break;
+      if (best && best.placed.length === pool.length && best.topVoxel <= 1) break;
     }
     if (!best || best.placed.length === 0) break;
     for (const id of best.rejectedByDensity) densityRejected.add(id);
