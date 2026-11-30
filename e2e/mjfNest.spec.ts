@@ -90,7 +90,10 @@ test("loads parts, converts units, nests them and exports a package", async ({ p
   await expect(page.getByTestId("kpi-violations")).toHaveText("0");
   const density = Number((await page.getByTestId("kpi-density").innerText()).replace("%", ""));
   expect(density).toBeGreaterThan(0.5);
-  expect(density).toBeLessThanOrEqual(15.01);
+  // The headline density is the one definition the shop uses: part volume
+  // over the full chamber.
+  await expect(page.getByTestId("nest-density-card")).toContainText("חלקי נפח התא המלא");
+  await expect(page.getByTestId("nest-density-card")).toContainText(`${density.toFixed(1)}%`);
   await expect(page.getByTestId("mjf-viewer")).toBeVisible();
 
   await page.getByTestId("nest-to-export").click();

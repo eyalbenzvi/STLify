@@ -503,6 +503,7 @@ function toBuild(
     heightMm,
     layerAreaMm2: layers.slice(0, Math.max(1, top)),
     layerStepMm: frame.h,
+    closedBy: null,
     spacingViolations: findSpacingViolations(items),
     interlocked: findInterlocked(records, frame),
   };
@@ -623,9 +624,16 @@ export async function nestBuilds(
       build = toBuild(builds.length, records, frame, machine, settings, cache);
     }
 
-    builds.push(build);
     const placedKeys = new Set(records.map((r) => `${r.instance.prepared.part.id}#${r.instance.instance}`));
     pool = pool.filter((i) => !placedKeys.has(`${i.prepared.part.id}#${i.instance}`));
+    // Say WHY this build did not take everything: an operator who sees a
+    // second build needs to know whether a setting or the chamber caused it.
+    // With no cap set, "more volume than the chamber holds" is a lack of
+    // room, not a setting.
+    if (pool.length > 0) {
+      build.closedBy = settings.maxDensityPct < 100 && best.rejectedByDensity.size > 0 ? "density" : "space";
+    }
+    builds.push(build);
     hooks.onSnapshot?.(snapshot());
     await hooks.checkpoint?.();
   }

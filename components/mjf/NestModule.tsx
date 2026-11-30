@@ -93,11 +93,16 @@ export function NestModule() {
   // --- Persistence ---------------------------------------------------------
   useEffect(() => {
     let alive = true;
-    void storeGet<{ pool: PoolPart[]; settings: MjfNestSettings; rates: MjfCostRates; materialId: string }>(NEST_POOL_KEY).then((saved) => {
+    void storeGet<{ pool: PoolPart[]; settings: MjfNestSettings; settingsVersion?: number; rates: MjfCostRates; materialId: string }>(NEST_POOL_KEY).then((saved) => {
       if (!alive) return;
       if (saved?.pool?.length) {
         setPool(saved.pool);
-        setSettings({ ...DEFAULT_NEST_SETTINGS, ...saved.settings });
+        // Lists saved before the density cap was lifted carry the old 15%
+        // default, which is exactly what made a full-looking pool split in
+        // two. Only that one value is reset; everything else is kept.
+        const kept = { ...DEFAULT_NEST_SETTINGS, ...saved.settings };
+        if (!saved.settingsVersion) kept.maxDensityPct = DEFAULT_NEST_SETTINGS.maxDensityPct;
+        setSettings(kept);
         setRates({ ...EMPTY_COST_RATES, ...saved.rates });
         if (saved.materialId) setMaterialId(saved.materialId);
         setMessages([{ tone: "info", text: `שוחזרו ${saved.pool.length} חלקים מהפעם הקודמת. הרשימה נשמרת במכשיר הזה בלבד.` }]);
@@ -113,7 +118,7 @@ export function NestModule() {
     if (!restored) return;
     const timer = setTimeout(() => {
       if (pool.length === 0) void storeDelete(NEST_POOL_KEY);
-      else void storeSet(NEST_POOL_KEY, { pool, settings, rates, materialId });
+      else void storeSet(NEST_POOL_KEY, { pool, settings, settingsVersion: 2, rates, materialId });
     }, 600);
     return () => clearTimeout(timer);
   }, [pool, settings, rates, materialId, restored]);
@@ -476,14 +481,13 @@ export function NestModule() {
         <div className="grid grid-cols-2 gap-3">
           <NumberInput labelHe="מרחק בין חלקים" unitHe="מ״מ" value={settings.spacingMm} min={1} max={30} step={0.5} onChange={(v) => set("spacingMm", v)} testId="nest-spacing" />
           <NumberInput labelHe="שוליים מהדפנות" unitHe="מ״מ" value={settings.marginSideMm} min={0} max={50} onChange={(v) => set("marginSideMm", v)} />
-          <NumberInput labelHe="צפיפות מרבית" unitHe="%" value={settings.maxDensityPct} min={1} max={60} onChange={(v) => set("maxDensityPct", v)} testId="nest-density" />
+          <NumberInput labelHe="צפיפות מרבית" unitHe="%" value={settings.maxDensityPct} min={1} max={100} onChange={(v) => set("maxDensityPct", v)} hintHe="100 = בלי תקרה: ממלאים עד שנגמר המקום" testId="nest-density" />
           <NumberInput labelHe="זמן לשיפור" unitHe="שניות" value={settings.timeBudgetSec} min={0} max={900} step={10} onChange={(v) => set("timeBudgetSec", v)} hintHe="אפשר לעצור בכל רגע" testId="nest-budget" />
         </div>
-        {settings.maxDensityPct > settings.warnDensityPct && (
-          <Notice tone="warn">צפיפות מעל {settings.warnDensityPct}% עלולה לפגוע באיכות החלקים. ודאו שזה מתאים לחומר ולמכונה שלכם.</Notice>
-        )}
-        <p className="text-xs text-slate-500">
-          לפי הנפח הכולל יידרשו לפחות {totals.minBuilds} עוגות בצפיפות הזו.
+        <p className="text-xs leading-relaxed text-slate-500">
+          {settings.maxDensityPct >= 100
+            ? "כל עוגה תמולא עד שלא ייכנס בה חלק נוסף. אם הצפיפות תעלה על " + settings.warnDensityPct + "% תוצג אזהרת איכות."
+            : `כל עוגה תיסגר ב-${settings.maxDensityPct}% צפיפות גם אם נשאר בה מקום. לפי הנפח הכולל יידרשו לפחות ${totals.minBuilds} עוגות.`}
         </p>
         <PrimaryButton onClick={start} disabled={!hasParts} testId="nest-start">
           התחל קינון
@@ -598,12 +602,33 @@ export function NestModule() {
         )}
         {build && quantities && (
           <>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3" data-testid="nest-density-card">
+              <p className="flex items-baseline justify-between">
+                <span className="text-sm text-slate-600">צפיפות העוגה</span>
+                <span className={`text-2xl font-bold ${build.densityPct > settings.warnDensityPct ? "text-amber-700" : "text-slate-800"}`}>
+                  {build.densityPct.toFixed(1)}%
+                </span>
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                נפח החלקים ({(build.fusedVolumeMm3 / 1e6).toFixed(2)} ליטר) חלקי נפח התא המלא (
+                {((machine.buildVolumeMm.x * machine.buildVolumeMm.y * machine.buildVolumeMm.z) / 1e6).toFixed(1)} ליטר).
+              </p>
+              {build.densityPct > settings.warnDensityPct && (
+                <p className="mt-1 text-xs text-amber-800">מעל {settings.warnDensityPct}% איכות החלקים עלולה להיפגע. ודאו שזה מתאים לחומר ולמכונה.</p>
+              )}
+            </div>
+            {build.closedBy && (
+              <Notice tone="info" testId="nest-closed-by">
+                {build.closedBy === "density"
+                  ? `העוגה הזו נסגרה בגלל תקרת הצפיפות שהוגדרה (${settings.maxDensityPct}%), ולא בגלל מקום. כדי למלא יותר, העלו את ״צפיפות מרבית״ בהגדרות.`
+                  : "העוגה הזו נסגרה כי לא נמצא בה מקום לחלקים שנותרו, והם עברו לעוגה הבאה."}
+              </Notice>
+            )}
             <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
               <dt className="text-slate-500">זמן הדפסה (הערכה)</dt><dd>{quantities.printHours.toFixed(1)} שעות</dd>
               <dt className="text-slate-500">קירור (הערכה)</dt><dd>{quantities.coolingHours.toFixed(1)} שעות</dd>
               <dt className="text-slate-500">חומר מותך</dt><dd>{(quantities.fusedGrams / 1000).toFixed(2)} ק״ג</dd>
               <dt className="text-slate-500">אבקה טרייה נדרשת</dt><dd>{(quantities.freshPowderGrams / 1000).toFixed(2)} ק״ג</dd>
-              <dt className="text-slate-500">צפיפות בגובה המנוצל</dt><dd>{build.densityOfUsedHeightPct.toFixed(1)}%</dd>
             </dl>
             <AreaChart area={build.layerAreaMm2} stepMm={build.layerStepMm} chamberArea={machine.buildVolumeMm.x * machine.buildVolumeMm.y} />
             <label className="flex flex-col gap-1 text-sm">

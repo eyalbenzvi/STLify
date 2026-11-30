@@ -91,6 +91,12 @@ export interface BuildResult {
   layerAreaMm2: Float32Array;
   /** Height of one entry of `layerAreaMm2`, mm. */
   layerStepMm: number;
+  /**
+   * Why parts were left over for a later build: the density cap stopped
+   * more from being added, or there was genuinely no room. Null when this
+   * build took everything that remained.
+   */
+  closedBy: "density" | "space" | null;
   /** Pairs found closer than the minimum spacing by the exact check. */
   spacingViolations: SpacingViolation[];
   /**

@@ -165,7 +165,10 @@ export interface MjfNestSettings {
   marginSideMm: number;
   marginBottomMm: number;
   marginTopMm: number;
-  /** Stop adding parts once fused volume / addressable volume reaches this. */
+  /**
+   * Stop adding parts once fused volume / chamber volume reaches this.
+   * 100 means no cap: a build is filled until nothing more fits.
+   */
   maxDensityPct: number;
   /** Density above which the report warns about part quality. */
   warnDensityPct: number;
@@ -200,7 +203,9 @@ export const DEFAULT_NEST_SETTINGS: MjfNestSettings = {
   marginSideMm: 5,
   marginBottomMm: 5,
   marginTopMm: 5,
-  maxDensityPct: 15,
+  // No cap by default: the brief is to fill each build as far as it goes.
+  // The report still warns above `warnDensityPct`.
+  maxDensityPct: 100,
   warnDensityPct: 20,
   maxBuildHeightMm: 0,
   voxelMm: 2,

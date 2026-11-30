@@ -171,8 +171,7 @@ table{border-collapse:collapse;width:100%}th,td{border:1px solid #cbd5e1;padding
 <p class="note">${esc(machine.nameHe)} · ${esc(material.nameHe)}${ctx.dateHe ? " · " + esc(ctx.dateHe) : ""}</p>
 <div class="kpi">
 <div>חלקים<b>${build.placements.length}</b></div>
-<div>צפיפות<b>${n1(build.densityPct)}%</b></div>
-<div>צפיפות בגובה המנוצל<b>${n1(build.densityOfUsedHeightPct)}%</b></div>
+<div>צפיפות (נפח החלקים מתוך התא המלא)<b>${n1(build.densityPct)}%</b></div>
 <div>גובה<b>${n0(build.heightMm)} מ״מ</b></div>
 <div>זמן הדפסה (הערכה)<b>${n1(q.printHours)} ש׳</b></div>
 <div>קירור (הערכה)<b>${n1(q.coolingHours)} ש׳</b></div>

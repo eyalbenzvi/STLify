@@ -184,6 +184,18 @@ describe("nestBuilds", () => {
     expect(result.placed).toBe(5);
     expect(result.builds.length).toBe(3);
     for (const b of result.builds) expect(b.densityPct).toBeLessThanOrEqual(4 + 1e-6);
+    // The cap, not the chamber, is what opened the extra builds.
+    expect(result.builds.map((b) => b.closedBy)).toEqual(["density", "density", null]);
+  });
+
+  it("fills one build when there is no cap, and blames the chamber when it overflows", async () => {
+    const roomy = await nestBuilds([part("a", [100, 100, 61.5], { quantity: 5 })], machine, settings({ maxDensityPct: 100 }), {}, { maxIterations: 1 });
+    expect(roomy.builds).toHaveLength(1);
+    expect(roomy.builds[0].closedBy).toBeNull();
+    // 300 mm cubes: one per build, whatever the cap says.
+    const full = await nestBuilds([part("big", [300, 270, 300], { quantity: 2, orientation: "locked" })], machine, settings({ maxDensityPct: 100 }), {}, { maxIterations: 1 });
+    expect(full.builds).toHaveLength(2);
+    expect(full.builds[0].closedBy).toBe("space");
   });
 
   it("puts mandatory and high-priority parts in the first build", async () => {
