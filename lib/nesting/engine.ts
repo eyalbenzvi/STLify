@@ -5,7 +5,10 @@
  * WHERE each one sits — and neither has an exact solution at this size. The
  * engine is a deterministic greedy construction wrapped in a restart search:
  *
- *  1. Order the pool: mandatory parts, then by priority, due date and size.
+ *  1. Order the pool largest first. Rank (mandatory, priority, due date)
+ *     decides which parts a build takes, not the order they are laid down:
+ *     lower-ranked parts are moved behind the rest only when they keep a
+ *     higher-ranked part out.
  *  2. Place each instance at the lowest feasible position over all of its
  *     allowed orientations ("lowest top wins"), on a bit-packed voxel grid.
  *  3. Re-run with perturbed orders while the time budget lasts and keep the
@@ -242,6 +245,8 @@ interface PassResult {
   fusedVolumeMm3: number;
   topVoxel: number;
   mandatoryPlaced: number;
+  /** Placed instances per priority level. */
+  byPriority: Map<number, number>;
   value: number;
 }
 
@@ -265,6 +270,7 @@ async function runPass(
   let fused = 0;
   let topVoxel = 0;
   let mandatoryPlaced = 0;
+  const byPriority = new Map<number, number>();
   let value = 0;
   const maxFused = (settings.maxDensityPct / 100) * frame.chamberVolumeMm3;
 
@@ -278,6 +284,7 @@ async function runPass(
     fused += p.volumeMm3;
     topVoxel = Math.max(topVoxel, rec.oz + rec.mask.bodyDims.nz);
     if (p.part.mandatory) mandatoryPlaced++;
+    byPriority.set(p.part.priority, (byPriority.get(p.part.priority) ?? 0) + 1);
     value += p.part.priority * p.volumeMm3;
     if (p.part.sameOrientation) fixedOrientation.set(p.part.id, rec.orientation);
   };
@@ -348,7 +355,9 @@ async function runPass(
         cursors.set(key, { x: 0, y: 0, z: frame.nz });
       } else {
         // Stopped at the "cannot beat best" bound; resume there next time.
-        cursors.set(key, { x: 0, y: 0, z });
+        // (When the bound was already below the cursor nothing was scanned
+        // and the cursor's progress within its layer is kept.)
+        if (z > cursor.z) cursors.set(key, { x: 0, y: 0, z });
         anyOpen = true;
       }
     }
@@ -362,36 +371,95 @@ async function runPass(
       await hooks.checkpoint?.();
     }
   }
-  return { placed, rejectedByDensity, fusedVolumeMm3: fused, topVoxel, mandatoryPlaced, value };
+  return { placed, rejectedByDensity, fusedVolumeMm3: fused, topVoxel, mandatoryPlaced, byPriority, value };
 }
 
 function better(a: PassResult, b: PassResult | null): boolean {
   if (!b) return true;
   if (a.mandatoryPlaced !== b.mandatoryPlaced) return a.mandatoryPlaced > b.mandatoryPlaced;
+  // Higher priorities first: one more urgent part beats any number of
+  // ordinary ones, which is what "priority" means to the operator.
+  const levels = [...new Set([...a.byPriority.keys(), ...b.byPriority.keys()])].sort((x, y) => y - x);
+  for (const level of levels) {
+    const ca = a.byPriority.get(level) ?? 0, cb = b.byPriority.get(level) ?? 0;
+    if (ca !== cb) return ca > cb;
+  }
   const scale = Math.max(a.value, b.value, 1);
   if (Math.abs(a.value - b.value) > scale * 1e-9) return a.value > b.value;
   return a.topVoxel < b.topVoxel;
 }
 
-/** Sort key: mandatory, priority, due date, then largest bounding box. */
-function baseOrder(instances: Instance[], noise: (() => number) | null): Instance[] {
+/** Negative when `a` outranks `b`: mandatory, then priority, then due date. */
+function compareClass(a: NestPart, b: NestPart): number {
+  if (a.mandatory !== b.mandatory) return a.mandatory ? -1 : 1;
+  if (a.priority !== b.priority) return b.priority - a.priority;
+  const da = a.dueDate ?? "9999", db = b.dueDate ?? "9999";
+  return da === db ? 0 : da < db ? -1 : 1;
+}
+
+function boxVolume(i: Instance): number {
+  const s = i.prepared.sizeMm;
+  return s.x * s.y * s.z;
+}
+
+/**
+ * Placement order for one pass.
+ *
+ * Rank decides WHICH parts a build takes, not the sequence they are laid
+ * down in: placing a class of small urgent parts first carpets the floor and
+ * shuts out larger parts that the same chamber holds easily when the large
+ * ones go down first. So everything outside `demoted` is placed largest
+ * first whatever its rank, and the `demoted` instances follow in rank order
+ * as gap fillers. The search decides who has to be demoted.
+ */
+function buildOrder(instances: Instance[], demoted: ReadonlySet<Instance>, noise: (() => number) | null): Instance[] {
   const key = (i: Instance): number => {
     // Longest dimension matters as much as bulk: a long thin part is the
     // hardest thing to find room for once the chamber has started to fill.
     const s = i.prepared.sizeMm;
     const v = Math.max(s.x, s.y, s.z) * Math.cbrt(s.x * s.y * s.z);
-    return noise ? v * (0.6 + 0.8 * noise()) : v;
+    return noise ? v * Math.exp((noise() * 2 - 1) * 1.2) : v;
   };
-  const keyed = instances.map((i, n) => ({ i, n, k: key(i) }));
+  const keyed = instances.map((i, n) => ({ i, n, k: key(i), late: demoted.has(i) }));
   keyed.sort((a, b) => {
-    const pa = a.i.prepared.part, pb = b.i.prepared.part;
-    if (pa.mandatory !== pb.mandatory) return pa.mandatory ? -1 : 1;
-    if (pa.priority !== pb.priority) return pb.priority - pa.priority;
-    const da = pa.dueDate ?? "9999", db = pb.dueDate ?? "9999";
-    if (da !== db) return da < db ? -1 : 1;
+    if (a.late !== b.late) return a.late ? 1 : -1;
+    if (a.late) {
+      const c = compareClass(a.i.prepared.part, b.i.prepared.part);
+      if (c !== 0) return c;
+    }
     return b.k - a.k || a.n - b.n;
   });
   return keyed.map((k) => k.i);
+}
+
+/**
+ * Instances to move behind the rest so that higher-ranked parts left out of
+ * `result` find room: the lowest-ranked of the still-protected instances,
+ * largest first, until about one and a half times the stranded bulk is freed.
+ * Empty when nothing placed is outranked by something left out.
+ */
+function pickDemotions(pool: Instance[], result: PassResult, demoted: ReadonlySet<Instance>): Instance[] {
+  const placed = new Set(result.placed.map((r) => r.instance));
+  const stranded = pool.filter((i) => !placed.has(i) && i.prepared.orientations.length > 0);
+  if (stranded.length === 0) return [];
+  let top = stranded[0];
+  for (const i of stranded) if (compareClass(i.prepared.part, top.prepared.part) < 0) top = i;
+  const lower = pool.filter(
+    (i) => !demoted.has(i) && compareClass(top.prepared.part, i.prepared.part) < 0
+  );
+  if (!lower.some((i) => placed.has(i))) return [];
+  const need = 1.5 * stranded
+    .filter((i) => compareClass(i.prepared.part, top.prepared.part) === 0)
+    .reduce((s, i) => s + boxVolume(i), 0);
+  lower.sort((a, b) => compareClass(b.prepared.part, a.prepared.part) || boxVolume(b) - boxVolume(a));
+  const out: Instance[] = [];
+  let freed = 0;
+  for (const i of lower) {
+    if (freed >= need) break;
+    out.push(i);
+    if (placed.has(i)) freed += boxVolume(i);
+  }
+  return out;
 }
 
 function toPlacement(rec: PlacedRecord, frame: Frame): Placement {
@@ -480,7 +548,9 @@ function toBuild(
   frame: Frame,
   machine: MjfMachineProfile,
   settings: MjfNestSettings,
-  cache: ShapeCache
+  cache: ShapeCache,
+  /** The exact spacing check is the expensive part; previews skip it. */
+  verify = true
 ): BuildResult {
   const placements = records.map((r) => toPlacement(r, frame));
   const layers = new Float32Array(frame.nz);
@@ -510,7 +580,7 @@ function toBuild(
     layerAreaMm2: layers.slice(0, Math.max(1, top)),
     layerStepMm: frame.h,
     closedBy: null,
-    spacingViolations: findSpacingViolations(items),
+    spacingViolations: verify ? findSpacingViolations(items) : [],
     interlocked: findInterlocked(records, frame),
   };
 }
@@ -557,7 +627,7 @@ export async function nestBuilds(
   // eighth of the chamber, and that is what the split assumes.
   const fillPct = Math.min(settings.maxDensityPct, ASSUMED_FILL_PCT);
   const expectedBuilds = Math.max(1, Math.ceil(totalVolume / ((fillPct / 100) * frame.chamberVolumeMm3 || 1)));
-  const budgetPerBuildMs = (settings.timeBudgetSec * 1000) / Math.min(expectedBuilds, maxBuilds);
+  const perBuildVolume = (fillPct / 100) * frame.chamberVolumeMm3 || 1;
 
   const builds: BuildResult[] = [];
   let fillersLeft = false;
@@ -581,52 +651,155 @@ export async function nestBuilds(
       break;
     }
     const buildStart = now();
+    // Whatever is left of the budget, split over the builds still expected:
+    // time a quick build did not use goes to the ones after it.
+    const poolVolume = pool.reduce((s, i) => s + i.prepared.volumeMm3, 0);
+    const buildsLeft = Math.max(1, Math.min(Math.ceil(poolVolume / perBuildVolume), maxBuilds - builds.length));
+    const budgetPerBuildMs = Math.max(0, settings.timeBudgetSec * 1000 - (buildStart - started)) / buildsLeft;
     const rng = makeRng(settings.seed + builds.length * 7919);
-    let best: PassResult | null = null;
+    let best = null as PassResult | null;
+    let bestDemoted: ReadonlySet<Instance> = new Set();
     let pass = 0;
     let stale = 0;
-    for (;;) {
-      const order = baseOrder(pool, pass === 0 ? null : rng);
-      const labelled: NestHooks = {
-        ...hooks,
-        onProgress: (f, label) =>
-          hooks.onProgress?.(
-            Math.min(0.99, (builds.length + f) / Math.max(expectedBuilds, builds.length + 1)),
-            `עוגה ${builds.length + 1}, מעבר ${pass + 1}: ${label}`
-          ),
-      };
-      const result = await runPass(order, frame, settings, cache, labelled);
-      iterations++;
-      pass++;
-      if (!better(result, best)) stale++;
-      else {
+    const labelled: NestHooks = {
+      ...hooks,
+      onProgress: (f, label) =>
+        hooks.onProgress?.(
+          Math.min(0.99, (builds.length + f) / Math.max(expectedBuilds, builds.length + 1)),
+          `עוגה ${builds.length + 1}, מעבר ${pass + 1}: ${label}`
+        ),
+    };
+    const tried = new Set<string>();
+    const attempt = async (
+      demoted: ReadonlySet<Instance>,
+      noise: (() => number) | null,
+      stepMm = settings.searchStepMm
+    ): Promise<PassResult | null> => {
+      const order = buildOrder(pool, demoted, noise);
+      // Copies of one part are interchangeable, so two orders with the same
+      // sequence of part ids build the same chamber. Do not pay for it twice.
+      let h = Math.round(stepMm * 16) | 0;
+      let prev = "";
+      for (const i of order) {
+        if (i.prepared.part.id === prev) continue;
+        prev = i.prepared.part.id;
+        for (let c = 0; c < prev.length; c++) h = (Math.imul(h, 31) + prev.charCodeAt(c)) | 0;
+        h = Math.imul(h ^ 0x9e3779b9, 0x85ebca6b);
+      }
+      let runs = 0;
+      prev = "";
+      for (const i of order) if (i.prepared.part.id !== prev) { prev = i.prepared.part.id; runs++; }
+      const signature = `${h}|${runs}`;
+      if (tried.has(signature)) {
+        stale++;
+        return null;
+      }
+      tried.add(signature);
+      const result = await runPass(order, frame, { ...settings, searchStepMm: stepMm }, cache, labelled);
+      if (better(result, best)) {
         stale = 0;
         best = result;
+        bestDemoted = demoted;
         if (hooks.onSnapshot) {
-          const preview = toBuild(builds.length, result.placed, frame, machine, settings, cache);
+          const preview = toBuild(builds.length, result.placed, frame, machine, settings, cache, false);
           hooks.onSnapshot({ ...snapshot(), builds: [...builds, preview] });
         }
+      } else stale++;
+      return result;
+    };
+
+    // Selection. Start with everything placed largest first; while a part is
+    // left out that outranks one that got in, push the lowest-ranked parts
+    // behind the rest and try again. Strict rank order (what a naive
+    // "priority first" packer does) is always tried too, so the choice is
+    // never worse than that.
+    {
+      const all = new Set(pool);
+      let demoted = new Set<Instance>();
+      let result = (await attempt(demoted, null)) as PassResult;
+      for (let round = 0; round < 12 && result.placed.length < pool.length; round++) {
+        if (hooks.shouldStop?.()) break;
+        const more = pickDemotions(pool, result, demoted);
+        if (more.length === 0) break;
+        demoted = new Set([...demoted, ...more]);
+        if (demoted.size === all.size) break;
+        // An order that packs the same chamber as an earlier one is skipped;
+        // keep demoting from the last real result.
+        result = (await attempt(demoted, null)) ?? result;
       }
+      if (result.placed.length < pool.length && !hooks.shouldStop?.()) await attempt(all, null);
+      iterations++;
+      pass++;
+    }
+    for (;;) {
       if (hooks.shouldStop?.()) break;
       if (options.maxIterations !== undefined && pass >= options.maxIterations) break;
       if (now() - buildStart >= budgetPerBuildMs) break;
       // A search that has stopped finding anything is not worth the budget.
       if (stale >= 25) break;
-      // Nothing left over means a different order cannot place more.
-      if (best && best.placed.length === pool.length && best.topVoxel <= 1) break;
+      // With nothing left over only the height can still improve; a few
+      // fruitless tries are enough to call it.
+      if (best && best.placed.length === pool.length && stale >= 6) break;
+      // Vary what actually changes the result: the sampling step as well as
+      // the order.
+      const stepMm = settings.searchStepMm * [1, 2, 0.67, 1.5][pass % 4];
+      await attempt(bestDemoted, rng, Math.max(frame.h, stepMm));
+      iterations++;
+      pass++;
+    }
+
+    // Last call for what was left out: the search samples positions on a
+    // coarse step to stay fast, so a gap a part fits exactly can be missed.
+    // One fine-step pass over the leftovers, in rank order, on top of the
+    // chosen build.
+    if (best && best.placed.length < pool.length && !hooks.shouldStop?.()) {
+      const taken = new Set(best.placed.map((r) => r.instance));
+      // Only for parts that outrank something already in: a fine scan of a
+      // full chamber is slow, and ordinary leftovers simply open the next build.
+      let lowest: NestPart | null = null;
+      for (const r of best.placed) {
+        const part = r.instance.prepared.part;
+        if (!lowest || compareClass(lowest, part) < 0) lowest = part;
+      }
+      const low = lowest;
+      const leftover = buildOrder(
+        pool.filter((i) => !taken.has(i) && (i.prepared.part.mandatory || (low !== null && compareClass(i.prepared.part, low) < 0))),
+        new Set(pool),
+        null
+      );
+      const fill = await runPass(leftover, frame, { ...settings, searchStepMm: frame.h }, cache, {}, best.placed);
+      if (leftover.length > 0 && fill.placed.length > best.placed.length) {
+        fill.rejectedByDensity = new Set([...best.rejectedByDensity, ...fill.rejectedByDensity]);
+        best = fill;
+      }
     }
     if (!best || best.placed.length === 0) break;
     for (const id of best.rejectedByDensity) densityRejected.add(id);
 
-    // Exact check; anything too close is re-placed with a wider halo.
+    // Exact check; anything too close is re-placed with a wider halo. Of a
+    // pair that is too close the lower-ranked part is the one that moves, so
+    // a repair never costs a mandatory part its place to a filler.
+    const keyOf = (r: PlacedRecord): string => `${r.instance.prepared.part.id}#${r.instance.instance}`;
     let records = best.placed;
+    const victims = (list: BuildResult["spacingViolations"]): Set<string> => {
+      const byKey = new Map(records.map((r) => [keyOf(r), r]));
+      const out = new Set<string>();
+      for (const v of list) {
+        const ka = `${v.a.partId}#${v.a.instance}`, kb = `${v.b.partId}#${v.b.instance}`;
+        if (out.has(ka) || out.has(kb)) continue;
+        const ra = byKey.get(ka), rb = byKey.get(kb);
+        if (!ra || !rb) continue;
+        const c = compareClass(ra.instance.prepared.part, rb.instance.prepared.part);
+        // Same rank: move the smaller one, it is the easier to find room for.
+        out.add(c < 0 ? kb : c > 0 ? ka : boxVolume(ra.instance) < boxVolume(rb.instance) ? ka : kb);
+      }
+      return out;
+    };
     let build = toBuild(builds.length, records, frame, machine, settings, cache);
     for (let round = 0; round < 2 && build.spacingViolations.length > 0; round++) {
-      const evict = new Set(build.spacingViolations.map((v) => `${v.b.partId}#${v.b.instance}`));
-      const keep = records.filter((r) => !evict.has(`${r.instance.prepared.part.id}#${r.instance.instance}`));
-      const redo = records
-        .filter((r) => evict.has(`${r.instance.prepared.part.id}#${r.instance.instance}`))
-        .map((r) => r.instance);
+      const evict = victims(build.spacingViolations);
+      const keep = records.filter((r) => !evict.has(keyOf(r)));
+      const redo = buildOrder(records.filter((r) => evict.has(keyOf(r))).map((r) => r.instance), new Set(pool), null);
       const retry = await runPass(redo, frame, { ...settings, maxDensityPct: 100 }, cache, {}, keep, 2 + round * 2);
       records = retry.placed;
       build = toBuild(builds.length, records, frame, machine, settings, cache);
@@ -634,8 +807,8 @@ export async function nestBuilds(
     if (build.spacingViolations.length > 0) {
       // Still too close after two attempts: drop the offenders from this
       // build rather than export a build that breaks its own rule.
-      const evict = new Set(build.spacingViolations.map((v) => `${v.b.partId}#${v.b.instance}`));
-      records = records.filter((r) => !evict.has(`${r.instance.prepared.part.id}#${r.instance.instance}`));
+      const evict = victims(build.spacingViolations);
+      records = records.filter((r) => !evict.has(keyOf(r)));
       build = toBuild(builds.length, records, frame, machine, settings, cache);
     }
 
@@ -644,7 +817,6 @@ export async function nestBuilds(
     // treated as solid. If there is no other room it waits for the next
     // build: two scrapped customer parts cost more than a little density.
     if (build.interlocked.length > 0) {
-      const keyOf = (r: PlacedRecord): string => `${r.instance.prepared.part.id}#${r.instance.instance}`;
       const held = new Set(build.interlocked.map((p) => `${p.part.partId}#${p.part.instance}`));
       const holders = new Set(build.interlocked.map((p) => `${p.heldBy.partId}#${p.heldBy.instance}`));
       const original = new Map(records.map((r) => [keyOf(r), r]));
@@ -656,6 +828,28 @@ export async function nestBuilds(
       // Holders go back to their real masks for the report and the export.
       records = retry.placed.map((r) => (holders.has(keyOf(r)) ? (original.get(keyOf(r)) as PlacedRecord) : r));
       build = toBuild(builds.length, records, frame, machine, settings, cache);
+    }
+
+    // A repair that took parts out leaves room behind. Offer it to whatever
+    // is waiting, in rank order, with the wider halo that makes a second
+    // spacing failure unlikely; anything the exact check still rejects goes.
+    if (records.length < best.placed.length && !hooks.shouldStop?.()) {
+      const inBuild = new Set(records.map((r) => r.instance));
+      const waiting = buildOrder(pool.filter((i) => !inBuild.has(i)), new Set(pool), null);
+      const refill = await runPass(waiting, frame, settings, cache, {}, records, 2);
+      if (refill.placed.length > records.length) {
+        const before = records;
+        records = refill.placed;
+        build = toBuild(builds.length, records, frame, machine, settings, cache);
+        if (build.spacingViolations.length > 0 || build.interlocked.length > 0) {
+          const old = new Set(before.map(keyOf));
+          const bad = new Set<string>();
+          for (const v of build.spacingViolations) for (const k of [`${v.a.partId}#${v.a.instance}`, `${v.b.partId}#${v.b.instance}`]) if (!old.has(k)) bad.add(k);
+          for (const v of build.interlocked) for (const k of [`${v.part.partId}#${v.part.instance}`, `${v.heldBy.partId}#${v.heldBy.instance}`]) if (!old.has(k)) bad.add(k);
+          records = records.filter((r) => !bad.has(keyOf(r)));
+          build = toBuild(builds.length, records, frame, machine, settings, cache);
+        }
+      }
     }
 
     const placedKeys = new Set(records.map((r) => `${r.instance.prepared.part.id}#${r.instance.instance}`));
