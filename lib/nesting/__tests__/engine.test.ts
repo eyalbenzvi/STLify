@@ -245,6 +245,51 @@ describe("nestBuilds", () => {
     expect(first).toEqual(["must", "urgent"]);
   });
 
+  it("does not let small urgent parts shut larger parts out of the build", async () => {
+    // Laid down first, the urgent cubes carpet the floor and the fourth slab
+    // no longer fits under the ceiling; the chamber holds everything when
+    // the slabs go down first and the cubes fill the strip beside them.
+    const result = await nestBuilds(
+      [
+        part("slab", [300, 270, 80], { quantity: 4, orientation: "locked" }),
+        part("cube", [20, 20, 20], { quantity: 100, priority: 5 }),
+      ],
+      machine,
+      settings(),
+      {},
+      { maxIterations: 1 }
+    );
+    expect(result.builds).toHaveLength(1);
+    expect(result.placed).toBe(104);
+    expect(result.builds[0].spacingViolations).toHaveLength(0);
+  });
+
+  it("stops searching as soon as every part is placed", async () => {
+    const result = await nestBuilds(
+      [part("a", [60, 40, 20], { quantity: 12 }), part("b", [30, 30, 30], { quantity: 20 })],
+      machine,
+      settings({ timeBudgetSec: 60 })
+    );
+    expect(result.placed).toBe(32);
+    expect(result.builds).toHaveLength(1);
+    expect(result.iterations).toBe(1);
+  });
+
+  it("still gives a higher rank the place when not everything fits", async () => {
+    const result = await nestBuilds(
+      [
+        part("slab", [300, 270, 80], { quantity: 6, orientation: "locked" }),
+        part("must", [300, 270, 80], { quantity: 2, mandatory: true, orientation: "locked" }),
+      ],
+      machine,
+      settings(),
+      {},
+      { maxIterations: 1 }
+    );
+    const first = result.builds[0].placements.filter((p) => p.partId === "must");
+    expect(first).toHaveLength(2);
+  });
+
   it("keeps one orientation across copies when asked", async () => {
     const result = await nestBuilds(
       [part("a", [60, 25, 10], { quantity: 20, sameOrientation: true })],

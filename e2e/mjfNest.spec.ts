@@ -262,3 +262,37 @@ test("pre-flight: unconfirmed units and tiny parts are raised before nesting, an
   await clearList(page);
   assertQuiet();
 });
+
+test("a debug file downloaded from the result replays headlessly to the same build", async ({ page }, testInfo) => {
+  const assertQuiet = watchForErrors(page);
+  await openNest(page);
+  await page.getByTestId("nest-file-input").setInputFiles([sample("trimesh_featuretype.stl"), sample("trimesh_plate_holes.stl")]);
+  const rows = page.getByTestId("nest-row");
+  await expect(rows).toHaveCount(2);
+  await rows.nth(0).getByTestId("nest-row-qty").fill("4");
+  await page.getByTestId("nest-to-settings").click();
+  await page.getByTestId("nest-budget").fill("0");
+  await page.getByTestId("nest-start").click();
+  await expect(page.getByTestId("nest-summary")).toContainText("שובצו 5 מתוך 5", { timeout: 120_000 });
+
+  await page.getByTestId("nest-debug").locator("summary").click();
+  const download = page.waitForEvent("download");
+  await page.getByTestId("nest-debug-download").click();
+  const file = testInfo.outputPath("nest-debug.zip");
+  await (await download).saveAs(file);
+
+  // The same file a user would send: the CLI must read it and reach the
+  // recorded outcome with the recorded settings.
+  const { execFileSync } = await import("node:child_process");
+  const out = execFileSync("npx", ["tsx", "cli/nestReplay.ts", file, "--seconds", "0", "--iterations", "1"], { encoding: "utf8" });
+  expect(out).toContain("trimesh_featuretype.stl: 127x63.5x34.925 mm");
+  expect(out).toContain("unit inch");
+  const lines = out.split("\n").filter((l) => l.startsWith("build 1:"));
+  expect(lines).toHaveLength(2);
+  // Recorded and replayed lines must agree word for word: same parts, same
+  // density, same height.
+  expect(lines[1]).toBe(lines[0]);
+  expect(lines[0]).toContain("trimesh_featuretype.stl x4");
+  expect(lines[0]).toContain("trimesh_plate_holes.stl x1");
+  assertQuiet();
+});

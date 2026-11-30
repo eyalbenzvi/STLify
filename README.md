@@ -636,3 +636,16 @@ The honest limits worth repeating:
   one function per untrusted field, all serving the single job of turning
   arbitrary JSON into a valid document. Splitting it would scatter the
   primitives its sanitizers share.
+
+### Nesting debug file
+
+When a nesting result looks wrong, the result step offers a debug file
+("התוצאה נראית שגויה? קובץ דיבאג"): either the run's data as JSON (no
+geometry, small enough to paste) or a ZIP that also holds the parts. Replay
+it with the current engine:
+
+```bash
+npm run nest:replay -- nest-debug.zip
+npm run nest:replay -- nest-debug.json --dir folder-with-the-original-stl
+```
+
