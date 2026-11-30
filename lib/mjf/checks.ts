@@ -14,6 +14,7 @@
 import { MeshBvh } from "@/lib/geometry/bvh";
 import type { MeshData } from "@/lib/geometry/meshData";
 import { splitComponents } from "@/lib/geometry/repair/cleanup";
+import { findSelfIntersections } from "@/lib/geometry/repair/selfIntersection";
 import { analyzeTopology } from "@/lib/geometry/repair/topology";
 import { findTrappedCavities, type Cavity } from "@/lib/voxel/cavities";
 import { interiorDepthMm } from "@/lib/voxel/distance";
@@ -177,6 +178,24 @@ export function checkPart(
     });
   }
 
+  // A closed mesh can still pass through itself. Topology cannot see that,
+  // and neither can the kernel (it validates connectivity only), but the
+  // build software will fuse or double-count the overlap.
+  let selfIntersections = 0;
+  if (topology.boundaryEdgeCount === 0 && triangleCount <= 400_000) {
+    selfIntersections = findSelfIntersections(mesh, 25).pairCount;
+    if (selfIntersections > 0) {
+      findings.push({
+        id: "meshLeaky",
+        severity: "warn",
+        titleHe: "הרשת חותכת את עצמה",
+        detailHe: "חלקים של המעטפת חודרים זה לזה. הנפח והמשקל כאן מקורבים, ותוכנת ההדפסה עלולה לפרש את האזור החופף אחרת מהמצופה. תיקון אוטומטי בונה את המעטפת מחדש.",
+        fix: "repair",
+        overlay: null,
+      });
+    }
+  }
+
   // --- Chamber fit ---------------------------------------------------------
   progress(0.15, "בודק התאמה לתא ההדפסה");
   const fit = checkChamberFit(mesh, machine.buildVolumeMm);
@@ -234,7 +253,7 @@ export function checkPart(
   const voxelMm = chooseVoxelSize(mass.sizeMm, options.maxVoxels ?? 2_500_000, 0.25);
   const { grid, oddColumns } = voxelizeMesh(mesh, voxelMm, { padVoxels: 2 });
   const columnCount = grid.nx * grid.ny;
-  if (oddColumns > columnCount * 0.002 && topology.boundaryEdgeCount === 0) {
+  if (oddColumns > columnCount * 0.002 && topology.boundaryEdgeCount === 0 && selfIntersections === 0) {
     findings.push({
       id: "meshLeaky",
       severity: "warn",

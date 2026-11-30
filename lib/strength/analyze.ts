@@ -15,13 +15,19 @@ import type { MeshData } from "@/lib/geometry/meshData";
 import { meshDataBounds } from "@/lib/geometry/meshData";
 import type { MjfMaterialProfile } from "@/lib/mjf/profiles";
 import { interiorDepthMm } from "@/lib/voxel/distance";
-import { chooseVoxelSize, countSolid, type VoxelGrid } from "@/lib/voxel/grid";
+import { chooseVoxelSize, createGrid, type VoxelGrid } from "@/lib/voxel/grid";
 import { voxelizeMesh } from "@/lib/voxel/voxelize";
-import { scaleFeaResult, solveFea, type FeaOptions, type FeaResult, type FeaVec3 } from "./fea";
+import {
+  G_CM3_TO_TONNE_MM3,
+  scaleFeaResult,
+  solveFea,
+  type FeaOptions,
+  type FeaResult,
+  type FeaVec3,
+} from "./fea";
 import {
   buildBoundaryConditions,
   dropEquivalentG,
-  gridMassTonne,
   type RegionOptions,
   type StrengthScenario,
 } from "./scenarios";
@@ -33,7 +39,10 @@ export interface StrengthOptions extends FeaOptions, RegionOptions {
   minVoxelMm?: number;
   /** Safety factor the verdict is judged against. Default 2. */
   requiredSafetyFactor?: number;
-  /** Per-voxel stiffness multiplier builder (homogenised lattice); receives the grid. */
+  /**
+   * Per-voxel stiffness multiplier for a homogenised lattice region; receives
+   * the analysis grid. Multiplied with the boundary fill fraction.
+   */
   stiffnessScale?: (grid: VoxelGrid) => Float32Array | undefined;
 }
 
@@ -170,6 +179,48 @@ function sampleTriangleStress(mesh: MeshData, grid: VoxelGrid, stress: Float32Ar
   return out;
 }
 
+/**
+ * Voxelize for analysis with PARTIAL-VOLUME boundary elements.
+ *
+ * A plain solid/empty grid gets every dimension wrong by up to a voxel, and
+ * bending stiffness goes with thickness cubed: a 6 mm beam that lands on 9
+ * voxels of 0.71 mm is analysed as 6.4 mm thick and comes out 20% too stiff.
+ * So the mesh is voxelized at half the element size and each element keeps
+ * the FRACTION of its eight sub-voxels that are solid. That fraction scales
+ * the element's stiffness and mass, which moves the effective surface to
+ * within a quarter element of the real one for the price of one cheap extra
+ * voxelization.
+ */
+function voxelizeForAnalysis(
+  mesh: MeshData,
+  elementMm: number
+): { grid: VoxelGrid; fill: Float32Array; oddColumns: number; solidCount: number } {
+  const fine = voxelizeMesh(mesh, elementMm / 2, { padVoxels: 2 });
+  const f = fine.grid;
+  const nx = Math.ceil(f.nx / 2);
+  const ny = Math.ceil(f.ny / 2);
+  const nz = Math.ceil(f.nz / 2);
+  const grid = createGrid(nx, ny, nz, elementMm, f.origin);
+  const fill = new Float32Array(nx * ny * nz);
+  for (let k = 0; k < f.nz; k++) {
+    for (let j = 0; j < f.ny; j++) {
+      const row = f.nx * (j + f.ny * k);
+      const crow = nx * ((j >> 1) + ny * (k >> 1));
+      for (let i = 0; i < f.nx; i++) {
+        if (f.data[row + i]) fill[crow + (i >> 1)] += 0.125;
+      }
+    }
+  }
+  let solidCount = 0;
+  for (let v = 0; v < fill.length; v++) {
+    if (fill[v] > 0) {
+      grid.data[v] = 1;
+      solidCount++;
+    }
+  }
+  return { grid, fill, oddColumns: fine.oddColumns, solidCount };
+}
+
 /** Run one scenario on a mesh. Synchronous and CPU-heavy: call it from a worker. */
 export function runStrengthAnalysis(
   mesh: MeshData,
@@ -188,21 +239,22 @@ export function runStrengthAnalysis(
   const b = meshDataBounds(mesh);
   const size = { x: b.max.x - b.min.x, y: b.max.y - b.min.y, z: b.max.z - b.min.z };
   let voxelMm = chooseVoxelSize(size, maxElements, minVoxelMm);
-  let vox = voxelizeMesh(mesh, voxelMm, { padVoxels: 1 });
+  let vox = voxelizeForAnalysis(mesh, voxelMm);
   for (let attempt = 0; attempt < 4; attempt++) {
-    const solid = countSolid(vox.grid);
-    if (solid === 0 || voxelMm <= minVoxelMm) break;
-    const refined = Math.max(minVoxelMm, voxelMm * Math.cbrt((solid / maxElements) * 1.1));
+    if (vox.solidCount === 0 || voxelMm <= minVoxelMm) break;
+    const refined = Math.max(minVoxelMm, voxelMm * Math.cbrt((vox.solidCount / maxElements) * 1.1));
     if (refined > voxelMm * 0.9) break;
-    // The refined grid's box must stay tractable even if mostly empty.
-    if ((size.x / refined + 2) * (size.y / refined + 2) * (size.z / refined + 2) > 12_000_000) break;
-    const next = voxelizeMesh(mesh, refined, { padVoxels: 1 });
-    if (countSolid(next.grid) > maxElements * 1.25) break;
+    // The refined grid's box must stay tractable even if mostly empty
+    // (the sub-voxel grid has 8× as many cells).
+    if ((size.x / refined + 2) * (size.y / refined + 2) * (size.z / refined + 2) > 4_000_000) break;
+    const next = voxelizeForAnalysis(mesh, refined);
+    if (next.solidCount > maxElements * 1.25) break;
     voxelMm = refined;
     vox = next;
   }
   const grid = vox.grid;
-  if (countSolid(grid) === 0) {
+  const fill = vox.fill;
+  if (vox.solidCount === 0) {
     throw new Error("החלק דק מדי ביחס לרזולוציית החישוב — לא נמצא חומר לנתח");
   }
   const leakyMesh = vox.oddColumns > 0;
@@ -211,7 +263,10 @@ export function runStrengthAnalysis(
   }
 
   const bc = buildBoundaryConditions(grid, scenario, opts);
-  const stiffnessScale = opts.stiffnessScale?.(grid);
+  // Element stiffness = boundary fill fraction × optional lattice factor.
+  const latticeScale = opts.stiffnessScale?.(grid);
+  const stiffnessScale = new Float32Array(fill.length);
+  for (let v = 0; v < fill.length; v++) stiffnessScale[v] = fill[v] * (latticeScale ? latticeScale[v] : 1);
   let fea: FeaResult = solveFea(
     {
       grid,
@@ -224,10 +279,14 @@ export function runStrengthAnalysis(
       nodalForces: bc.nodalForces,
       bodyAccelerationMmS2: bc.bodyAccelerationMmS2,
     },
-    opts
+    // 1e-5 is four clean digits in stress — past the model's own accuracy.
+    { ...opts, tolerance: opts.tolerance ?? 1e-5 }
   );
 
-  const massTonne = gridMassTonne(grid, material.partDensityGCm3, fea.solvedMask);
+  let solvedVolume = 0;
+  for (let v = 0; v < fill.length; v++) if (fea.solvedMask[v]) solvedVolume += stiffnessScale[v];
+  const massTonne = solvedVolume * grid.voxelMm ** 3 * material.partDensityGCm3 * G_CM3_TO_TONNE_MM3;
+
   let equivalentG: number | null = null;
   if (scenario.kind === "drop") {
     equivalentG = dropEquivalentG(massTonne, scenario.dropHeightM, fea.strainEnergyNmm);
@@ -238,6 +297,13 @@ export function runStrengthAnalysis(
     );
   }
 
+  // Stress IN THE MATERIAL of each element: the solver's value is scaled by
+  // the element's stiffness factor (right for a homogenised lattice, wrong
+  // for a boundary element that is merely half full).
+  const stress = new Float32Array(fill.length);
+  for (let v = 0; v < fill.length; v++) {
+    stress[v] = fea.equivalentStrain[v] * material.youngMpa * (latticeScale ? latticeScale[v] : 1);
+  }
   // Headline peaks: outside the fixture and load bands.
   const { data } = grid;
   let peakStress = 0;
@@ -245,12 +311,19 @@ export function runStrengthAnalysis(
   let peakStrain = 0;
   let peakStrainVoxel = -1;
   let outsideCount = 0;
+  let rawPeakStress = 0;
+  let rawPeakStrain = 0;
   for (let v = 0; v < data.length; v++) {
     if (!fea.solvedMask[v]) continue;
+    // A mostly-empty boundary element carries an extrapolated strain; the
+    // material next to it is represented by its fuller neighbours.
+    if (fill[v] < 0.5) continue;
+    if (stress[v] > rawPeakStress) rawPeakStress = stress[v];
+    if (fea.equivalentStrain[v] > rawPeakStrain) rawPeakStrain = fea.equivalentStrain[v];
     if (bc.fixedVoxels[v] || (bc.loadVoxels && bc.loadVoxels[v])) continue;
     outsideCount++;
-    if (fea.vonMises[v] > peakStress) {
-      peakStress = fea.vonMises[v];
+    if (stress[v] > peakStress) {
+      peakStress = stress[v];
       peakStressVoxel = v;
     }
     if (fea.equivalentStrain[v] > peakStrain) {
@@ -260,14 +333,21 @@ export function runStrengthAnalysis(
   }
   if (outsideCount === 0) {
     // The whole part lies inside the bands; there is nothing better to report.
-    peakStress = fea.maxVonMisesMpa;
-    peakStressVoxel = fea.maxVonMisesVoxel;
-    peakStrain = fea.maxEquivalentStrain;
-    peakStrainVoxel = fea.maxEquivalentStrainVoxel;
+    for (let v = 0; v < data.length; v++) {
+      if (!fea.solvedMask[v] || fill[v] < 0.5) continue;
+      if (stress[v] > peakStress) {
+        peakStress = stress[v];
+        peakStressVoxel = v;
+      }
+      if (fea.equivalentStrain[v] > peakStrain) {
+        peakStrain = fea.equivalentStrain[v];
+        peakStrainVoxel = v;
+      }
+    }
     warningsHe.push("החלק קטן ביחס לאזורי הקיבוע והעומס — המאמץ המדווח כולל את אזורי הקצה ועלול להיות מנופח.");
-  } else if (fea.maxVonMisesMpa > peakStress * 1.5 && fea.maxVonMisesMpa > 0) {
+  } else if (rawPeakStress > peakStress * 1.5 && rawPeakStress > 0) {
     warningsHe.push(
-      `המאמץ הגבוה ביותר בחישוב (${fea.maxVonMisesMpa.toFixed(1)} MPa) נמצא באזור הקיבוע או העומס. ` +
+      `המאמץ הגבוה ביותר בחישוב (${rawPeakStress.toFixed(1)} MPa) נמצא באזור הקיבוע או העומס. ` +
         "זה ריכוז מלאכותי של המודל, ולכן הערך המדווח הוא השיא מחוץ לאזורים אלה."
     );
   }
@@ -331,10 +411,10 @@ export function runStrengthAnalysis(
 
   return {
     maxVonMisesMpa: peakStress,
-    rawMaxVonMisesMpa: fea.maxVonMisesMpa,
+    rawMaxVonMisesMpa: Math.max(rawPeakStress, peakStress),
     maxDisplacementMm: fea.maxDisplacementMm,
     maxStrain: peakStrain,
-    rawMaxStrain: fea.maxEquivalentStrain,
+    rawMaxStrain: Math.max(rawPeakStrain, peakStrain),
     safetyFactor,
     criterion,
     requiredSafetyFactor,
@@ -349,7 +429,7 @@ export function runStrengthAnalysis(
     strainEnergyNmm: fea.strainEnergyNmm,
     dropEquivalentG: equivalentG,
     massGrams: massTonne * 1e6,
-    triangleStressMpa: sampleTriangleStress(mesh, grid, fea.vonMises, fea.solvedMask),
+    triangleStressMpa: sampleTriangleStress(mesh, grid, stress, fea.solvedMask),
     leakyMesh,
     warningsHe,
     summaryHe,

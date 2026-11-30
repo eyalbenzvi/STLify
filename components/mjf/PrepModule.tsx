@@ -1,0 +1,831 @@
+"use client";
+
+/**
+ * Module 1 — part preparation for MJF (docs/MJF-PLAN.md §4 and §8א).
+ *
+ * Five steps: load → check → improve → strength → export. Every finding
+ * comes with an explanation and, where one exists, the action that fixes
+ * it; every action that changes the part shows before/after numbers and can
+ * be undone.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { MeshData } from "@/lib/geometry/meshData";
+import { downloadBlob } from "@/lib/export/download";
+import { meshDataToBinaryStl } from "@/lib/export/stlData";
+import { StlImportError } from "@/lib/import/stl";
+import type { Finding, PartReport } from "@/lib/mjf/checks";
+import { runMjfJob, MjfJobCancelled, type MjfJobHandle } from "@/lib/mjf/client";
+import { standalonePartEstimate } from "@/lib/mjf/cost";
+import {
+  DEFAULT_DESIGN_RULES,
+  DEFAULT_PREP,
+  EMPTY_COST_RATES,
+  MJF_MATERIALS,
+  getMjfMachine,
+  getMjfMaterial,
+  type MjfCostRates,
+} from "@/lib/mjf/profiles";
+import { UNIT_LABEL_HE, type LengthUnit, type UnitGuess } from "@/lib/mjf/units";
+import { loadStlBuffer, toMillimetres } from "@/lib/parts/intake";
+import { PREP_HANDOFF_KEY, storeDelete, storeGet } from "@/lib/parts/poolStore";
+import {
+  BOX_SIDES,
+  BOX_SIDE_LABELS_HE,
+  SCENARIO_PRESETS,
+  oppositeSide,
+  type BoxSide,
+  type StrengthResult,
+} from "@/lib/strength";
+import { MjfViewer } from "./MjfViewer";
+import {
+  DropZone,
+  JobProgress,
+  Kpi,
+  ModuleShell,
+  Notice,
+  NumberInput,
+  PrimaryButton,
+  SecondaryButton,
+  type StepDef,
+} from "./ModuleShell";
+
+type StepId = "load" | "check" | "improve" | "strength" | "export";
+type Overlay = "none" | "thin" | "thick" | "stress";
+
+interface HistoryEntry {
+  labelHe: string;
+  mesh: MeshData;
+  weightGrams: number;
+}
+
+const machine = getMjfMachine("hpJetFusion5620");
+const SAMPLES = [
+  { file: "trimesh_featuretype.stl", labelHe: "חלק מעובד (באינצ׳ים)" },
+  { file: "nasa_fablab_artifact.stl", labelHe: "חלק מבחן ייצור" },
+  { file: "trimesh_idler_riser.stl", labelHe: "תושבת קטנה (באינצ׳ים)" },
+];
+
+const SEVERITY_STYLE: Record<Finding["severity"], { dot: string; labelHe: string }> = {
+  error: { dot: "bg-red-500", labelHe: "חוסם הדפסה" },
+  warn: { dot: "bg-amber-500", labelHe: "כדאי לבדוק" },
+  info: { dot: "bg-slate-400", labelHe: "לידיעה" },
+};
+
+/** Button label for a finding's fix, or null when there is no tool for it yet. */
+function fixLabelHe(fix: Finding["fix"]): string | null {
+  if (fix === "repair") return "תקן אוטומטית";
+  if (fix === "hollow" || fix === "lattice") return "עבור לריקון";
+  if (fix === "drain") return "עבור לניקוז";
+  return null;
+}
+
+const g1 = (v: number): string => (v >= 100 ? v.toFixed(0) : v.toFixed(1));
+
+/** Per-triangle RGB for the active overlay. */
+function overlayColors(
+  overlay: Overlay,
+  report: PartReport | null,
+  strength: StrengthResult | null,
+  limitMpa: number
+): Float32Array | null {
+  const base = [0.62, 0.66, 0.72];
+  const paint = (n: number, pick: (t: number) => [number, number, number] | null): Float32Array => {
+    const out = new Float32Array(n * 3);
+    for (let t = 0; t < n; t++) {
+      const c = pick(t) ?? base;
+      out[t * 3] = c[0];
+      out[t * 3 + 1] = c[1];
+      out[t * 3 + 2] = c[2];
+    }
+    return out;
+  };
+  if (overlay === "thin" && report) {
+    const w = report.wallThickness;
+    return paint(w.length, (t) =>
+      w[t] < DEFAULT_DESIGN_RULES.minWallErrorMm ? [0.86, 0.15, 0.15] : w[t] < DEFAULT_DESIGN_RULES.minWallWarnMm ? [0.96, 0.62, 0.04] : null
+    );
+  }
+  if (overlay === "thick" && report) {
+    const s = report.sectionThickness;
+    const limit = DEFAULT_DESIGN_RULES.thickSectionWarnMm;
+    return paint(s.length, (t) => {
+      if (s[t] <= limit) return null;
+      const k = Math.min(1, (s[t] - limit) / limit);
+      return [0.96, 0.62 - 0.45 * k, 0.04];
+    });
+  }
+  if (overlay === "stress" && strength) {
+    const s = strength.triangleStressMpa;
+    return paint(s.length, (t) => {
+      if (!Number.isFinite(s[t])) return null;
+      // Blue (unloaded) through green and yellow to red (at the limit).
+      const k = Math.min(1, Math.max(0, s[t] / limitMpa));
+      if (k < 0.33) return [0.15, 0.35 + k * 1.5, 0.9 - k * 1.5];
+      if (k < 0.66) return [0.15 + (k - 0.33) * 2.5, 0.85, 0.4 - (k - 0.33) * 1.0];
+      return [0.97, 0.85 - (k - 0.66) * 2.2, 0.08];
+    });
+  }
+  return null;
+}
+
+export function PrepModule() {
+  const [step, setStep] = useState<StepId>("load");
+  const [materialId, setMaterialId] = useState("pa12");
+  const [name, setName] = useState("");
+  const [pending, setPending] = useState<{ name: string; rawMesh: MeshData; guess: UnitGuess } | null>(null);
+  const [mesh, setMesh] = useState<MeshData | null>(null);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [report, setReport] = useState<PartReport | null>(null);
+  const [job, setJob] = useState<{ fraction: number; labelHe: string } | null>(null);
+  const [message, setMessage] = useState<{ tone: "error" | "warn" | "info" | "ok"; text: string } | null>(null);
+  const [overlay, setOverlay] = useState<Overlay>("none");
+  const [frameKey, setFrameKey] = useState("0");
+  const handle = useRef<MjfJobHandle<unknown> | null>(null);
+
+  // Improve
+  const [mode, setMode] = useState<"hollow" | "lattice">("hollow");
+  const [shellMm, setShellMm] = useState(DEFAULT_PREP.hollowWallMm);
+  const [cellMm, setCellMm] = useState(DEFAULT_PREP.latticeCellMm);
+  const [latticeWallMm, setLatticeWallMm] = useState(DEFAULT_PREP.latticeWallMm);
+  const [targetGrams, setTargetGrams] = useState(0);
+  const [drainCount, setDrainCount] = useState(DEFAULT_PREP.drainHoleCount);
+  const [drainDiameter, setDrainDiameter] = useState(DEFAULT_PREP.drainHoleDiameterMm);
+
+  // Strength
+  const [presetId, setPresetId] = useState("bending");
+  const [magnitude, setMagnitude] = useState(50);
+  const [fixedSide, setFixedSide] = useState<BoxSide>("x-");
+  const [loadSide, setLoadSide] = useState<BoxSide>("x+");
+  const [quality, setQuality] = useState(60_000);
+  const [strength, setStrength] = useState<StrengthResult | null>(null);
+  const [rates, setRates] = useState<MjfCostRates>(EMPTY_COST_RATES);
+
+  const material = getMjfMaterial(materialId);
+  const preset = SCENARIO_PRESETS.find((p) => p.id === presetId) ?? SCENARIO_PRESETS[0];
+
+  /** Run a worker job with the shared progress / error handling. */
+  const run = useCallback(
+    async <T,>(labelHe: string, start: (opts: { onProgress: (f: number, l: string) => void }) => MjfJobHandle<T>): Promise<T | null> => {
+      setJob({ fraction: 0, labelHe });
+      setMessage(null);
+      const h = start({ onProgress: (fraction, l) => setJob({ fraction, labelHe: l }) });
+      handle.current = h as MjfJobHandle<unknown>;
+      try {
+        return await h.promise;
+      } catch (err) {
+        if (!(err instanceof MjfJobCancelled)) {
+          setMessage({ tone: "error", text: err instanceof Error ? err.message : "הפעולה נכשלה" });
+        }
+        return null;
+      } finally {
+        handle.current = null;
+        setJob(null);
+      }
+    },
+    []
+  );
+
+  const runCheck = useCallback(
+    async (target: MeshData, material_: string): Promise<PartReport | null> => {
+      const r = await run("בודק את החלק", (o) =>
+        runMjfJob("check", { mesh: target, machineId: machine.id, materialId: material_, rules: DEFAULT_DESIGN_RULES }, o)
+      );
+      if (r) setReport(r);
+      return r;
+    },
+    [run]
+  );
+
+  const accept = useCallback(
+    async (partName: string, rawMesh: MeshData, unit: LengthUnit) => {
+      const mm = toMillimetres(rawMesh, unit);
+      setPending(null);
+      setName(partName);
+      setMesh(mm);
+      setReport(null);
+      setStrength(null);
+      setOverlay("none");
+      setHistory([]);
+      setFrameKey(String(Date.now()));
+      setStep("check");
+      const r = await runCheck(mm, materialId);
+      if (r) setHistory([{ labelHe: "החלק כפי שנטען", mesh: mm, weightGrams: r.weightGrams }]);
+    },
+    [runCheck, materialId]
+  );
+
+  const receive = useCallback(
+    (partName: string, buffer: ArrayBuffer) => {
+      try {
+        const loaded = loadStlBuffer(partName, buffer);
+        setMessage(null);
+        if (loaded.guess.confident) void accept(partName, loaded.rawMesh, "mm");
+        else setPending({ name: partName, rawMesh: loaded.rawMesh, guess: loaded.guess });
+      } catch (err) {
+        setMessage({
+          tone: "error",
+          text: err instanceof StlImportError ? err.message : "הקובץ לא נקרא. ודאו שזה קובץ STL תקין.",
+        });
+      }
+    },
+    [accept]
+  );
+
+  // A part handed over from the nesting table.
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.location.search.includes("handoff")) return;
+    let alive = true;
+    void storeGet<{ name: string; rawMesh: MeshData; unit: LengthUnit }>(PREP_HANDOFF_KEY).then((h) => {
+      if (!alive || !h) return;
+      void storeDelete(PREP_HANDOFF_KEY);
+      void accept(h.name, h.rawMesh, h.unit);
+    });
+    return () => {
+      alive = false;
+    };
+    // Runs once on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** Commit a changed mesh: push history, re-check. */
+  const commit = useCallback(
+    async (labelHe: string, next: MeshData, note?: { tone: "ok" | "warn"; text: string }) => {
+      setMesh(next);
+      setStrength(null);
+      setOverlay("none");
+      const r = await runCheck(next, materialId);
+      setHistory((h) => [...h, { labelHe, mesh: next, weightGrams: r?.weightGrams ?? 0 }]);
+      if (note) setMessage(note);
+    },
+    [runCheck, materialId]
+  );
+
+  const undo = useCallback(async () => {
+    if (history.length < 2) return;
+    const previous = history[history.length - 2];
+    setHistory((h) => h.slice(0, -1));
+    setMesh(previous.mesh);
+    setStrength(null);
+    setOverlay("none");
+    await runCheck(previous.mesh, materialId);
+    setMessage({ tone: "info", text: "הפעולה האחרונה בוטלה." });
+  }, [history, runCheck, materialId]);
+
+  const repair = async (): Promise<void> => {
+    if (!mesh) return;
+    const r = await run("מתקן את הרשת", (o) => runMjfJob("repair", { mesh }, o));
+    if (!r) return;
+    if (r.succeeded && r.mesh) await commit("תיקון רשת", r.mesh, { tone: "ok", text: r.messageHe });
+    else setMessage({ tone: "error", text: r.messageHe || "התיקון האוטומטי לא הצליח לסגור את הרשת." });
+  };
+
+  const lighten = async (): Promise<void> => {
+    if (!mesh) return;
+    const settings = {
+      shellMm,
+      lattice: mode === "lattice" ? { kind: DEFAULT_PREP.latticeKind, cellMm, wallMm: latticeWallMm } : null,
+    };
+    const r = await run(mode === "lattice" ? "בונה שריג פנימי" : "מרוקן את החלק", (o) => runMjfJob("lighten", { mesh, settings }, o));
+    if (!r) return;
+    const saved = (r.savedFraction * 100).toFixed(0);
+    const extra = r.warningsHe.length ? ` ${r.warningsHe.join(" ")}` : "";
+    await commit(mode === "lattice" ? `שריג פנימי (דופן ${shellMm} מ״מ)` : `ריקון (דופן ${shellMm} מ״מ)`, r.mesh, {
+      tone: r.warningsHe.length ? "warn" : "ok",
+      text: `נחסכו ${saved}% מהחומר. החלל שנוצר סגור: קדחו חורי ניקוז כדי שהאבקה תצא.${extra}`,
+    });
+  };
+
+  const solveTarget = async (): Promise<void> => {
+    if (!mesh || !(targetGrams > 0)) return;
+    const targetVolumeMm3 = (targetGrams / material.partDensityGCm3) * 1000;
+    const r = await run("מחפש עובי דופן מתאים", (o) => runMjfJob("weightTarget", { mesh, targetVolumeMm3, minShellMm: 1 }, o));
+    if (!r) return;
+    if (r.shellMm !== null) {
+      setShellMm(r.shellMm);
+      setMode("hollow");
+      setMessage({ tone: "ok", text: `${r.messageHe} הערך הוזן בשדה עובי הדופן. לחצו ״החל״ כדי לבצע.` });
+    } else {
+      setMessage({ tone: "warn", text: r.messageHe });
+    }
+  };
+
+  const drain = async (): Promise<void> => {
+    if (!mesh) return;
+    const r = await run("קודח חורי ניקוז", (o) => runMjfJob("drain", { mesh, holesPerCavity: drainCount, diameterMm: drainDiameter }, o));
+    if (!r) return;
+    if (r.holes.length === 0) {
+      setMessage({ tone: "info", text: r.warningsHe[0] ?? "לא נמצאו חללים סגורים." });
+      return;
+    }
+    await commit(`${r.holes.length} חורי ניקוז בקוטר ${drainDiameter} מ״מ`, r.mesh, {
+      tone: r.warningsHe.length ? "warn" : "ok",
+      text: r.warningsHe.length ? r.warningsHe.join(" ") : `נקדחו ${r.holes.length} חורים, וכל החללים נפתחו החוצה.`,
+    });
+  };
+
+  const analyze = async (): Promise<void> => {
+    if (!mesh) return;
+    const scenario = preset.build(magnitude, { fixedSide, loadSide });
+    const r = await run("מכין את מודל החוזק", (o) =>
+      runMjfJob("strength", { mesh, materialId, scenario, maxElements: quality, requiredSafetyFactor: DEFAULT_PREP.requiredSafetyFactor }, o)
+    );
+    if (r) {
+      setStrength(r);
+      setOverlay("stress");
+    }
+  };
+
+  const triangleColors = useMemo(
+    () => overlayColors(overlay, report, strength, material.strengthMpa / DEFAULT_PREP.requiredSafetyFactor),
+    [overlay, report, strength, material.strengthMpa]
+  );
+
+  const original = history[0] ?? null;
+  const estimate = report
+    ? standalonePartEstimate(
+        { volumeMm3: report.mass.volumeMm3, boxVolumeMm3: report.mass.sizeMm.x * report.mass.sizeMm.y * report.mass.sizeMm.z },
+        machine,
+        material,
+        rates,
+        10
+      )
+    : null;
+
+  const steps: StepDef[] = [
+    { id: "load", labelHe: "טעינה", enabled: true, done: !!mesh },
+    { id: "check", labelHe: "בדיקה", enabled: !!mesh, done: !!report },
+    { id: "improve", labelHe: "שיפור", enabled: !!report, done: history.length > 1 },
+    { id: "strength", labelHe: "חוזק", enabled: !!report, done: !!strength },
+    { id: "export", labelHe: "ייצוא", enabled: !!report, done: false },
+  ];
+
+  const busy = job !== null;
+  const progress = job && (
+    <JobProgress fraction={job.fraction} labelHe={job.labelHe} onCancel={() => handle.current?.cancel()} />
+  );
+  const note = message && (
+    <Notice tone={message.tone} testId={`prep-message-${message.tone}`}>
+      {message.text}
+    </Notice>
+  );
+  const applyFix = (fix: Finding["fix"]): void => {
+    if (fix === "repair") void repair();
+    else setStep("improve");
+  };
+
+  let panel: React.ReactNode;
+  if (step === "load") {
+    panel = (
+      <div className="flex flex-col gap-3">
+        <DropZone
+          titleHe="גררו לכאן קובץ STL"
+          hintHe="או לחצו לבחירת קובץ. הקובץ נשאר במחשב הזה ואינו נשלח לשום מקום."
+          onFiles={(files) => void files[0].arrayBuffer().then((b) => receive(files[0].name, b))}
+          testId="prep-file-input"
+        />
+        {pending && (
+          <Notice tone="warn" testId="prep-unit-question">
+            <p className="mb-2">{pending.guess.questionHe}</p>
+            <div className="flex flex-wrap gap-2">
+              <SecondaryButton testId="prep-unit-accept" onClick={() => void accept(pending.name, pending.rawMesh, pending.guess.suggested)}>
+                כן, ב{UNIT_LABEL_HE[pending.guess.suggested]}
+              </SecondaryButton>
+              <SecondaryButton testId="prep-unit-mm" onClick={() => void accept(pending.name, pending.rawMesh, "mm")}>
+                לא, הוא באמת קטן (מילימטרים)
+              </SecondaryButton>
+              {(["cm", "inch", "m"] as LengthUnit[])
+                .filter((u) => u !== pending.guess.suggested)
+                .map((u) => (
+                  <SecondaryButton key={u} onClick={() => void accept(pending.name, pending.rawMesh, u)}>
+                    {UNIT_LABEL_HE[u]}
+                  </SecondaryButton>
+                ))}
+            </div>
+          </Notice>
+        )}
+        {note}
+        <div>
+          <h3 className="mb-1.5 text-sm font-bold text-slate-700">אין קובץ בהישג יד? נסו חלק לדוגמה</h3>
+          <div className="flex flex-col gap-1.5">
+            {SAMPLES.map((s) => (
+              <SecondaryButton
+                key={s.file}
+                testId={`prep-sample-${s.file}`}
+                onClick={() =>
+                  void fetch(`/mjf-samples/${s.file}`)
+                    .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error("missing"))))
+                    .then((b) => receive(s.file, b))
+                    .catch(() => setMessage({ tone: "error", text: "קובץ הדוגמה לא נטען. נסו לטעון קובץ משלכם." }))
+                }
+              >
+                {s.labelHe}
+              </SecondaryButton>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  } else if (step === "check") {
+    panel = (
+      <div className="flex flex-col gap-3">
+        {progress}
+        {note}
+        {report && !busy && (
+          <>
+            <div
+              data-testid="prep-readiness"
+              className={`rounded-lg border p-3 ${report.printable ? (report.warnCount ? "border-amber-200 bg-amber-50" : "border-emerald-200 bg-emerald-50") : "border-red-200 bg-red-50"}`}
+            >
+              <p className="text-base font-bold">
+                {report.printable ? (report.warnCount ? "אפשר להדפיס, עם הערות" : "מוכן להדפסה") : "לא מוכן להדפסה"}
+              </p>
+              <p className="text-sm text-slate-600">
+                {report.errorCount} בעיות חוסמות · {report.warnCount} הערות
+              </p>
+            </div>
+            {report.findings.length === 0 && <Notice tone="ok">לא נמצאו בעיות בבדיקות התכן.</Notice>}
+            <ul className="flex flex-col gap-2" data-testid="prep-findings">
+              {report.findings.map((f, i) => {
+                const actionLabel = fixLabelHe(f.fix);
+                const style = SEVERITY_STYLE[f.severity];
+                return (
+                  <li key={i} data-testid={`prep-finding-${f.id}`} className="rounded-md border border-slate-200 p-3">
+                    <p className="flex items-center gap-2 text-sm font-bold">
+                      <span className={`h-2.5 w-2.5 flex-none rounded-full ${style.dot}`} aria-hidden />
+                      {f.titleHe}
+                      <span className="ms-auto text-xs font-normal text-slate-400">{style.labelHe}</span>
+                    </p>
+                    <p className="mt-1 text-sm leading-relaxed text-slate-600">{f.detailHe}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {actionLabel && (
+                        <SecondaryButton onClick={() => applyFix(f.fix)} testId={`prep-fix-${f.id}`}>
+                          {actionLabel}
+                        </SecondaryButton>
+                      )}
+                      {f.overlay && (
+                        <SecondaryButton onClick={() => setOverlay(overlay === f.overlay ? "none" : (f.overlay as Overlay))} testId={`prep-show-${f.id}`}>
+                          {overlay === f.overlay ? "הסתר סימון" : "הצג על החלק"}
+                        </SecondaryButton>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
+              <dt className="text-slate-500">מידות</dt>
+              <dd dir="ltr" className="text-end" data-testid="prep-dims">{report.mass.sizeMm.x.toFixed(1)} × {report.mass.sizeMm.y.toFixed(1)} × {report.mass.sizeMm.z.toFixed(1)} mm</dd>
+              <dt className="text-slate-500">דופן דקה ביותר</dt>
+              <dd>{Number.isFinite(report.minWallMm) ? `${report.minWallMm.toFixed(2)} מ״מ` : "—"}</dd>
+              <dt className="text-slate-500">חתך עבה ביותר</dt>
+              <dd>{report.maxSectionMm.toFixed(1)} מ״מ</dd>
+              <dt className="text-slate-500">שטח פנים</dt>
+              <dd>{(report.mass.surfaceAreaMm2 / 100).toFixed(1)} סמ״ר</dd>
+              <dt className="text-slate-500">משולשים</dt>
+              <dd>{report.triangleCount.toLocaleString("en-US")}</dd>
+            </dl>
+            <PrimaryButton onClick={() => setStep("improve")} testId="prep-to-improve">
+              המשך לשיפור החלק
+            </PrimaryButton>
+          </>
+        )}
+      </div>
+    );
+  } else if (step === "improve") {
+    const sealed = report?.findings.some((f) => f.id === "trappedPowder" && f.severity === "error") ?? false;
+    panel = (
+      <div className="flex flex-col gap-4">
+        {progress}
+        {note}
+        <section className="rounded-lg border border-slate-200 p-3">
+          <h3 className="mb-2 text-sm font-bold text-slate-700">הפחתת משקל</h3>
+          <div role="radiogroup" aria-label="שיטה" className="mb-3 flex gap-1">
+            {([["hollow", "ריקון מלא"], ["lattice", "שריג פנימי"]] as const).map(([value, labelHe]) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={mode === value}
+                data-testid={`prep-mode-${value}`}
+                onClick={() => setMode(value)}
+                className={`flex-1 rounded-md px-3 py-1.5 text-sm ${mode === value ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}
+              >
+                {labelHe}
+              </button>
+            ))}
+          </div>
+          <p className="mb-3 text-xs leading-relaxed text-slate-500">
+            {mode === "hollow"
+              ? "מרוקן את פנים החלק ומשאיר דופן חיצונית. חוסך הכי הרבה חומר, ומחליש את החלק."
+              : "ממלא את הפנים במבנה גירואיד. חוסך פחות, ושומר על רוב הקשיחות."}
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <NumberInput labelHe="עובי דופן חיצונית" unitHe="מ״מ" value={shellMm} min={0.8} max={20} step={0.5} onChange={setShellMm} testId="prep-shell" />
+            {mode === "lattice" && (
+              <>
+                <NumberInput labelHe="גודל תא" unitHe="מ״מ" value={cellMm} min={4} max={40} onChange={setCellMm} />
+                <NumberInput labelHe="עובי דופן השריג" unitHe="מ״מ" value={latticeWallMm} min={0.5} max={5} step={0.1} onChange={setLatticeWallMm} />
+              </>
+            )}
+          </div>
+          {mode === "lattice" && cellMm / 2 - latticeWallMm < DEFAULT_DESIGN_RULES.minPowderPassageMm && (
+            <p className="mt-2 text-xs text-amber-700">
+              המעבר בין דפנות השריג ({(cellMm / 2 - latticeWallMm).toFixed(1)} מ״מ) צר מ-{DEFAULT_DESIGN_RULES.minPowderPassageMm} מ״מ, והאבקה עלולה להיתקע בו.
+            </p>
+          )}
+          <div className="mt-3">
+            <PrimaryButton onClick={() => void lighten()} disabled={busy || !mesh} testId="prep-lighten">
+              החל
+            </PrimaryButton>
+          </div>
+          <details className="mt-3">
+            <summary className="cursor-pointer text-sm text-slate-600">יש לי משקל יעד</summary>
+            <div className="mt-2 flex items-end gap-2">
+              <NumberInput labelHe="משקל רצוי" unitHe="גרם" value={targetGrams} min={0} max={100000} onChange={setTargetGrams} testId="prep-target" />
+              <SecondaryButton onClick={() => void solveTarget()} disabled={busy || !(targetGrams > 0)} testId="prep-target-solve">
+                מצא עובי דופן
+              </SecondaryButton>
+            </div>
+          </details>
+        </section>
+
+        <section className="rounded-lg border border-slate-200 p-3">
+          <h3 className="mb-2 text-sm font-bold text-slate-700">חורי ניקוז</h3>
+          <p className="mb-3 text-xs leading-relaxed text-slate-500">
+            {sealed ? "יש בחלק חלל סגור שהאבקה לא תצא ממנו. חור אחד נקדח מהנקודה הנמוכה כלפי מטה, והשני מהגבוהה כלפי מעלה." : "כרגע אין בחלק חלל סגור. הכלי יהיה שימושי אחרי ריקון."}
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <NumberInput labelHe="חורים לכל חלל" value={drainCount} min={1} max={6} onChange={(v) => setDrainCount(Math.round(v))} />
+            <NumberInput labelHe="קוטר" unitHe="מ״מ" value={drainDiameter} min={DEFAULT_PREP.minDrainHoleDiameterMm} max={20} step={0.5} onChange={setDrainDiameter} />
+          </div>
+          <div className="mt-3">
+            <PrimaryButton onClick={() => void drain()} disabled={busy || !mesh || !sealed} testId="prep-drain">
+              קדח חורי ניקוז
+            </PrimaryButton>
+          </div>
+        </section>
+
+        {history.length > 0 && (
+          <section>
+            <h3 className="mb-1.5 text-sm font-bold text-slate-700">מה נעשה עד כה</h3>
+            <ol className="flex flex-col gap-1 text-sm" data-testid="prep-history">
+              {history.map((h, i) => (
+                <li key={i} className="flex justify-between rounded bg-slate-50 px-2 py-1">
+                  <span>{h.labelHe}</span>
+                  <span className="text-slate-500">{g1(h.weightGrams)} ג׳</span>
+                </li>
+              ))}
+            </ol>
+            <div className="mt-2">
+              <SecondaryButton onClick={() => void undo()} disabled={busy || history.length < 2} testId="prep-undo">
+                בטל את הפעולה האחרונה
+              </SecondaryButton>
+            </div>
+          </section>
+        )}
+        <SecondaryButton onClick={() => setStep("strength")}>המשך לבדיקת חוזק</SecondaryButton>
+      </div>
+    );
+  } else if (step === "strength") {
+    const needsLoadSide = preset.kind !== "gravity" && preset.kind !== "drop";
+    panel = (
+      <div className="flex flex-col gap-3">
+        <label className="flex flex-col gap-1 text-sm">
+          <span className="text-slate-600">תרחיש</span>
+          <select
+            className="rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+            value={presetId}
+            data-testid="prep-scenario"
+            onChange={(e) => {
+              const next = SCENARIO_PRESETS.find((p) => p.id === e.target.value) ?? SCENARIO_PRESETS[0];
+              setPresetId(next.id);
+              setMagnitude(next.defaultMagnitude);
+              setStrength(null);
+            }}
+          >
+            {SCENARIO_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>{p.nameHe}</option>
+            ))}
+          </select>
+          <span className="text-xs text-slate-500">{preset.descriptionHe}</span>
+        </label>
+        <NumberInput labelHe={preset.magnitudeLabelHe} unitHe={preset.unitHe} value={magnitude} min={0} step={preset.defaultMagnitude >= 10 ? 10 : 0.1} onChange={setMagnitude} testId="prep-magnitude" />
+        <div className="grid grid-cols-2 gap-3">
+          <label className="flex flex-col gap-1 text-sm">
+            <span className="text-slate-600">{preset.kind === "drop" ? "הצד שפוגע ברצפה" : "הצד המקובע"}</span>
+            <select
+              className="rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+              value={fixedSide}
+              data-testid="prep-fixed-side"
+              onChange={(e) => {
+                const side = e.target.value as BoxSide;
+                setFixedSide(side);
+                setLoadSide(oppositeSide(side));
+              }}
+            >
+              {BOX_SIDES.map((s) => (
+                <option key={s} value={s}>{BOX_SIDE_LABELS_HE[s]}</option>
+              ))}
+            </select>
+          </label>
+          {needsLoadSide && (
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="text-slate-600">הצד שעליו פועל העומס</span>
+              <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm" value={loadSide} onChange={(e) => setLoadSide(e.target.value as BoxSide)}>
+                {BOX_SIDES.filter((s) => s !== fixedSide).map((s) => (
+                  <option key={s} value={s}>{BOX_SIDE_LABELS_HE[s]}</option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+        <label className="flex flex-col gap-1 text-sm">
+          <span className="text-slate-600">דיוק החישוב</span>
+          <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm" value={quality} onChange={(e) => setQuality(Number(e.target.value))}>
+            <option value={25000}>מהיר</option>
+            <option value={60000}>רגיל</option>
+            <option value={150000}>מדויק (איטי)</option>
+          </select>
+        </label>
+        {progress}
+        {note}
+        <PrimaryButton onClick={() => void analyze()} disabled={busy || !mesh} testId="prep-analyze">
+          חשב
+        </PrimaryButton>
+        {strength && !busy && (
+          <>
+            <div data-testid="prep-strength-verdict" className={`rounded-lg border p-3 ${strength.passes ? "border-emerald-200 bg-emerald-50" : "border-red-200 bg-red-50"}`}>
+              <p className="text-sm font-bold leading-relaxed">{strength.summaryHe}</p>
+            </div>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
+              <dt className="text-slate-500">מקדם ביטחון</dt>
+              <dd data-testid="prep-safety-factor">{Number.isFinite(strength.safetyFactor) ? strength.safetyFactor.toFixed(1) : "גבוה מאוד"}</dd>
+              <dt className="text-slate-500">מאמץ מרבי</dt>
+              <dd>{strength.maxVonMisesMpa.toFixed(1)} MPa</dd>
+              <dt className="text-slate-500">שקיעה מרבית</dt>
+              <dd>{strength.maxDisplacementMm.toFixed(2)} מ״מ</dd>
+              <dt className="text-slate-500">מעוות מרבי</dt>
+              <dd>{(strength.maxStrain * 100).toFixed(2)}%</dd>
+              <dt className="text-slate-500">רזולוציה</dt>
+              <dd>{strength.voxelMm.toFixed(2)} מ״מ · {strength.elementCount.toLocaleString("en-US")} אלמנטים</dd>
+            </dl>
+            {strength.warningsHe.map((w, i) => (
+              <Notice key={i} tone="warn">{w}</Notice>
+            ))}
+            <Notice tone="info">
+              זו הערכה הנדסית מחישוב ליניארי, לא אישור תכן. התעייפות, זחילה וקריסה אינן נבדקות.
+            </Notice>
+            <SecondaryButton onClick={() => setOverlay(overlay === "stress" ? "none" : "stress")}>
+              {overlay === "stress" ? "הסתר מפת מאמצים" : "הצג מפת מאמצים"}
+            </SecondaryButton>
+          </>
+        )}
+      </div>
+    );
+  } else {
+    const before = original?.weightGrams ?? 0;
+    const after = report?.weightGrams ?? 0;
+    const rate = (key: keyof MjfCostRates, labelHe: string) => (
+      <label className="flex flex-col gap-1 text-sm">
+        <span className="text-slate-600">{labelHe}</span>
+        <input
+          type="number"
+          dir="ltr"
+          min={0}
+          placeholder="לא הוזן"
+          className="w-28 rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+          value={(rates[key] as number | null) ?? ""}
+          onChange={(e) => setRates((r) => ({ ...r, [key]: e.target.value === "" ? null : Math.max(0, Number(e.target.value)) }))}
+        />
+      </label>
+    );
+    panel = (
+      <div className="flex flex-col gap-3">
+        {note}
+        {report && !report.printable && (
+          <Notice tone="error">נשארו {report.errorCount} בעיות חוסמות. אפשר להוריד את הקובץ, אבל הוא אינו מוכן להדפסה.</Notice>
+        )}
+        <table className="w-full border-collapse text-sm" data-testid="prep-before-after">
+          <thead>
+            <tr className="bg-slate-50 text-xs text-slate-500">
+              <th className="border border-slate-200 px-2 py-1.5 text-start" />
+              <th className="border border-slate-200 px-2 py-1.5 text-start">לפני</th>
+              <th className="border border-slate-200 px-2 py-1.5 text-start">אחרי</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td className="border border-slate-200 px-2 py-1.5">משקל</td>
+              <td className="border border-slate-200 px-2 py-1.5">{g1(before)} ג׳</td>
+              <td className="border border-slate-200 px-2 py-1.5 font-bold">{g1(after)} ג׳</td>
+            </tr>
+            <tr>
+              <td className="border border-slate-200 px-2 py-1.5">חיסכון</td>
+              <td className="border border-slate-200 px-2 py-1.5">—</td>
+              <td className="border border-slate-200 px-2 py-1.5">{before > 0 ? `${(((before - after) / before) * 100).toFixed(0)}%` : "—"}</td>
+            </tr>
+            <tr>
+              <td className="border border-slate-200 px-2 py-1.5">פעולות</td>
+              <td className="border border-slate-200 px-2 py-1.5">—</td>
+              <td className="border border-slate-200 px-2 py-1.5">{Math.max(0, history.length - 1)}</td>
+            </tr>
+          </tbody>
+        </table>
+        {estimate && (
+          <div className="rounded-lg border border-slate-200 p-3 text-sm">
+            <h3 className="mb-1 font-bold text-slate-700">הערכת עלות לחלק בודד</h3>
+            <p className="text-slate-600">
+              חלקו בעוגה טיפוסית (צפיפות 10%): {(estimate.shareOfBuild * 100).toFixed(2)}%.{" "}
+              {estimate.cost.price === null
+                ? "לא הוזנו כל המחירים, ולכן אין סכום."
+                : `מחיר משוער: ${estimate.cost.price.toFixed(0)} ${rates.currencyHe}.`}
+            </p>
+            <p className="mt-1 text-xs text-slate-400">ההערכה תלויה בחלקים שיודפסו יחד איתו. המספר המדויק מתקבל במודול הקינון.</p>
+            <details className="mt-2">
+              <summary className="cursor-pointer text-slate-600">הזנת מחירים</summary>
+              <div className="mt-2 grid grid-cols-2 gap-3">
+                {rate("powderPricePerKg", "מחיר אבקה לק״ג")}
+                {rate("agentsCostPerBuild", "חומרי הזרקה לעוגה")}
+                {rate("machineHourRate", "תעריף שעת מכונה")}
+                {rate("laborCostPerBuild", "עבודה לעוגה")}
+              </div>
+            </details>
+          </div>
+        )}
+        <PrimaryButton
+          testId="prep-download"
+          disabled={!mesh}
+          onClick={() => {
+            if (!mesh) return;
+            const base = name.replace(/\.stl$/i, "") || "part";
+            downloadBlob(meshDataToBinaryStl(mesh), `${base}-mjf.stl`);
+          }}
+        >
+          הורד STL (במילימטרים)
+        </PrimaryButton>
+      </div>
+    );
+  }
+
+  const weightTone = report && !report.printable ? "error" : report?.warnCount ? "warn" : report ? "ok" : undefined;
+  return (
+    <ModuleShell
+      current="/mjf-prep"
+      titleHe="הכנת חלק · HP Jet Fusion 5620"
+      steps={steps}
+      activeStep={step}
+      onStep={(id) => setStep(id as StepId)}
+      headerExtra={
+        <label className="flex items-center gap-2 text-sm">
+          <span className="text-slate-500">חומר</span>
+          <select
+            className="rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+            value={materialId}
+            data-testid="material-select"
+            disabled={busy}
+            onChange={(e) => {
+              setMaterialId(e.target.value);
+              setStrength(null);
+              if (mesh) void runCheck(mesh, e.target.value);
+            }}
+          >
+            {MJF_MATERIALS.map((m) => (
+              <option key={m.id} value={m.id}>{m.nameHe}</option>
+            ))}
+          </select>
+        </label>
+      }
+      panel={panel}
+      view={
+        mesh ? (
+          <>
+            <MjfViewer chamberMm={machine.buildVolumeMm} part={{ mesh, triangleColors }} frame="part" frameKey={frameKey} />
+            {overlay !== "none" && (
+              <div className="pointer-events-none absolute bottom-3 start-3 rounded-md bg-white/90 px-3 py-2 text-xs shadow" data-testid="prep-legend">
+                {overlay === "thin" && "אדום: דק מדי · כתום: דק · אפור: תקין"}
+                {overlay === "thick" && "כתום עד אדום: אזור עבה מדי · אפור: תקין"}
+                {overlay === "stress" && "כחול: לא עמוס · אדום: בגבול המותר"}
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="flex h-full items-center justify-center text-sm text-slate-400">החלק יוצג כאן אחרי הטעינה</div>
+        )
+      }
+      summary={
+        report ? (
+          <>
+            <Kpi labelHe="חלק" value={name} />
+            <Kpi labelHe="משקל" value={`${g1(report.weightGrams)} ג׳`} testId="kpi-weight" />
+            {report.trappedPowderGrams > 0 && <Kpi labelHe="אבקה כלואה" value={`+${g1(report.trappedPowderGrams)} ג׳`} tone="error" testId="kpi-trapped" />}
+            <Kpi labelHe="נפח" value={`${(report.mass.volumeMm3 / 1000).toFixed(1)} סמ״ק`} testId="kpi-volume" />
+            <Kpi labelHe="מצב" value={report.printable ? (report.warnCount ? `${report.warnCount} הערות` : "מוכן") : `${report.errorCount} חוסמות`} tone={weightTone} testId="kpi-status" />
+          </>
+        ) : (
+          <span className="text-slate-400">טענו חלק כדי לראות משקל, נפח ומצב</span>
+        )
+      }
+    />
+  );
+}

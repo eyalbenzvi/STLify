@@ -14,8 +14,8 @@ Nothing else about them has been verified.
 | `trimesh_plate_holes.stl` | binary | 1,252 | 203.2 × 304.8 × 12.7 | Large flat plate: warp risk, thick section, needs rotating to fit the chamber |
 | `trimesh_adis16480_housing.stl` | ASCII | 7,436 | 0.04 × 0.01 × 0.05 | Sensor housing modelled in metres: unit detection, ASCII parser path |
 | `trimesh_tray_bottom.stl` | ASCII | 4,520 | 355.6 × 3.17 × 355.6 | Large thin sheet: fits the chamber only standing up, strong warp risk |
-| `trimesh_busted_broken_mesh.stl` | binary | 3,878 | 10.7 × 11.4 × 9.6 | Deliberately broken mesh: repair pipeline |
-| `trimesh_multibody.stl` | ASCII | 32 | 0.64 × 1.09 × 0.34 | Two bodies in one file |
+| `trimesh_busted_broken_mesh.stl` | binary | 3,878 | 10.7 × 11.4 × 9.6 | Named "busted" upstream, but loads closed and clean after welding: a small-part case |
+| `trimesh_multibody.stl` | ASCII | 32 | 0.64 × 1.09 × 0.34 | Two bodies with inconsistent winding: the repair pipeline |
 | `nasa_mars2020_wheel.stl` | binary | 45,328 | 5.0 × 5.0 × 2.94 | Thin spokes and treads, inches |
 | `nasa_mars2020_sample_tube.stl` | binary | 42,416 | 0.91 × 0.97 × 5.6 | Hollow tube: trapped powder and drain checks, inches |
 | `nasa_fablab_artifact.stl` | binary | 5,890 | 179.6 × 179.6 × 36.9 | Manufacturing test artifact with many feature types |

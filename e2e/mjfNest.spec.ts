@@ -1,0 +1,122 @@
+/**
+ * MJF build nesting, end to end in a real browser.
+ *
+ * The engine is unit-tested; what only a browser shows is whether the
+ * module is WIRED: files become table rows with converted units, the worker
+ * actually runs, the result reaches the KPIs, and the export downloads a
+ * package whose STL files sit where the result says. Each journey ends on a
+ * consequence of the real pipeline, not on a button state.
+ */
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { watchForErrors } from "./helpers";
+
+const SAMPLES = join(process.cwd(), "test-assets/mjf-samples");
+const sample = (name: string): string => join(SAMPLES, name);
+
+async function openNest(page: Page): Promise<void> {
+  await page.goto("/mjf-nest", { waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("nest-file-input")).toBeAttached();
+  // Give the saved pool a moment to be restored before deciding to clear it.
+  await page.waitForTimeout(500);
+  // Start every journey from an empty pool: the list persists on the device.
+  if (await page.getByTestId("nest-clear").isVisible().catch(() => false)) {
+    await page.getByTestId("nest-clear").click();
+  }
+  await expect(page.getByTestId("kpi-unique")).toHaveText("0");
+}
+
+test("loads parts, converts units, nests them and exports a package", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openNest(page);
+
+  await page.getByTestId("nest-file-input").setInputFiles([
+    sample("trimesh_featuretype.stl"),
+    sample("trimesh_idler_riser.stl"),
+    sample("trimesh_plate_holes.stl"),
+  ]);
+  await expect(page.getByTestId("nest-row")).toHaveCount(3);
+
+  // The inch-modelled bracket must arrive as 127 mm, not 5 mm.
+  const rows = page.getByTestId("nest-row");
+  await expect(rows.nth(0).getByTestId("nest-row-dims")).toContainText("127");
+  await expect(rows.nth(0).getByTestId("nest-row-unit")).toHaveValue("inch");
+  await expect(rows.nth(2).getByTestId("nest-row-unit")).toHaveValue("mm");
+  await expect(page.getByTestId("nest-message-warn")).toContainText("הומרו אוטומטית");
+
+  // Every row gets a verdict from the background check.
+  await expect(rows.nth(0).getByTestId("nest-row-check")).not.toContainText("בבדיקה", { timeout: 60_000 });
+  await expect(rows.nth(2).getByTestId("nest-row-check")).not.toContainText("בבדיקה", { timeout: 60_000 });
+
+  await rows.nth(0).getByTestId("nest-row-qty").fill("6");
+  await rows.nth(1).getByTestId("nest-row-qty").fill("10");
+  await expect(page.getByTestId("kpi-copies")).toHaveText("17");
+
+  await page.getByTestId("nest-to-settings").click();
+  await page.getByTestId("nest-budget").fill("0");
+  await page.getByTestId("nest-start").click();
+
+  await expect(page.getByTestId("nest-summary")).toContainText("שובצו 17 מתוך 17", { timeout: 120_000 });
+  await expect(page.getByTestId("kpi-parts")).toHaveText("17");
+  await expect(page.getByTestId("kpi-violations")).toHaveText("0");
+  const density = Number((await page.getByTestId("kpi-density").innerText()).replace("%", ""));
+  expect(density).toBeGreaterThan(0.5);
+  expect(density).toBeLessThanOrEqual(15.01);
+  await expect(page.getByTestId("mjf-viewer")).toBeVisible();
+
+  await page.getByTestId("nest-to-export").click();
+  const download = page.waitForEvent("download");
+  await page.getByTestId("nest-export-all").click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("mjf-build-01.zip");
+  const zip = readFileSync(await file.path());
+  // STORE-only ZIP: entry names are readable in the raw bytes.
+  const text = zip.toString("latin1");
+  expect(text).toContain("build-01.3mf");
+  expect(text).toContain("build-01-flat.3mf");
+  expect(text).toContain("build-01-placements.csv");
+  expect(text).toContain("build-01-report.html");
+  expect(text.split(".stl").length - 1).toBeGreaterThanOrEqual(17);
+  assertQuiet();
+});
+
+test("explains parts that cannot be placed and keeps the pool across a reload", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openNest(page);
+  await page.getByTestId("nest-file-input").setInputFiles([sample("trimesh_tray_bottom.stl"), sample("trimesh_idler_riser.stl")]);
+  await expect(page.getByTestId("nest-row")).toHaveCount(2);
+  const rows = page.getByTestId("nest-row");
+  // A 356 mm sheet forced to lie flat cannot fit a 284 mm deep chamber.
+  await rows.nth(0).getByTestId("nest-row-orientation").selectOption("flat");
+  await rows.nth(1).getByTestId("nest-row-qty").fill("3");
+
+  // The pool is saved on the device and restored.
+  await page.waitForTimeout(1200);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("nest-row")).toHaveCount(2);
+  await expect(page.getByTestId("nest-row").nth(0).getByTestId("nest-row-orientation")).toHaveValue("flat");
+
+  await page.getByTestId("nest-to-settings").click();
+  await page.getByTestId("nest-budget").fill("0");
+  await page.getByTestId("nest-start").click();
+  await expect(page.getByTestId("nest-summary")).toContainText("שובצו 3 מתוך 4", { timeout: 120_000 });
+  await expect(page.getByTestId("nest-unplaced")).toContainText("כיוון ההדפסה שנבחר");
+  await page.getByTestId("step-parts").click();
+  await page.getByTestId("nest-clear").click();
+  assertQuiet();
+});
+
+test("rejects a file that is not an STL with a Hebrew explanation", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openNest(page);
+  await page.getByTestId("nest-file-input").setInputFiles({
+    name: "broken.stl",
+    mimeType: "model/stl",
+    buffer: Buffer.from("this is not a mesh at all"),
+  });
+  await expect(page.getByTestId("nest-message-error")).toContainText("broken.stl");
+  await expect(page.getByTestId("nest-row")).toHaveCount(0);
+  assertQuiet();
+});

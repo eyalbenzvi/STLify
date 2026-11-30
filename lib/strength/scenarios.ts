@@ -364,6 +364,11 @@ export interface ScenarioPreset {
   build: (magnitude: number, sides?: { fixedSide?: BoxSide; loadSide?: BoxSide }) => StrengthScenario;
 }
 
+/** v·k without negative zeros (they leak into equality checks and JSON). */
+function scaled(v: FeaVec3, k: number): FeaVec3 {
+  return { x: v.x * k || 0, y: v.y * k || 0, z: v.z * k || 0 };
+}
+
 /** Ready-made scenarios for the UI: one number and at most two sides each. */
 export const SCENARIO_PRESETS: ScenarioPreset[] = [
   {
@@ -378,7 +383,7 @@ export const SCENARIO_PRESETS: ScenarioPreset[] = [
       const fixedSide = sides?.fixedSide ?? "x-";
       const loadSide = sides?.loadSide ?? oppositeSide(fixedSide);
       const out = sideOutward(loadSide);
-      return { kind: "force", fixedSide, loadSide, forceN: { x: out.x * magnitude, y: out.y * magnitude, z: out.z * magnitude } };
+      return { kind: "force", fixedSide, loadSide, forceN: scaled(out, magnitude) };
     },
   },
   {
@@ -393,7 +398,7 @@ export const SCENARIO_PRESETS: ScenarioPreset[] = [
       const fixedSide = sides?.fixedSide ?? "z-";
       const loadSide = sides?.loadSide ?? oppositeSide(fixedSide);
       const out = sideOutward(loadSide);
-      return { kind: "force", fixedSide, loadSide, forceN: { x: -out.x * magnitude, y: -out.y * magnitude, z: -out.z * magnitude } };
+      return { kind: "force", fixedSide, loadSide, forceN: scaled(out, -magnitude) };
     },
   },
   {

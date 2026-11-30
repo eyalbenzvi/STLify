@@ -443,7 +443,7 @@ function toBuild(
     densityPct: (fused / frame.chamberVolumeMm3) * 100,
     densityOfUsedHeightPct: heightMm > 0 ? (fused / (frame.chamberAreaMm2 * heightMm)) * 100 : 0,
     heightMm,
-    layerAreaMm2: layers.subarray(0, Math.max(1, top)),
+    layerAreaMm2: layers.slice(0, Math.max(1, top)),
     layerStepMm: frame.h,
     spacingViolations: findSpacingViolations(items),
   };

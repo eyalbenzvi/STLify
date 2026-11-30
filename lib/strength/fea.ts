@@ -18,11 +18,16 @@
  *    deviatoric part at 2×2×2 (selective reduced integration). TPU is nearly
  *    incompressible (ν≈0.45); fully integrated hexes "lock" there and report
  *    a part several times stiffer than it is.
- *  - The plain Jacobi-preconditioned CG is slowest on exactly the smooth,
- *    whole-part bending modes engineers care about. The solve is therefore
- *    CASCADED: the problem is first solved on grids 2×, 4×… coarser and each
- *    answer is interpolated up as the starting guess for the next level, so
- *    the fine grid only has to clean up short-wavelength error.
+ *  - Plain Jacobi-preconditioned CG needs a number of iterations that grows
+ *    with the part's length in elements — information crosses one element
+ *    per iteration, and nothing converges until the load has "reached" the
+ *    fixture. The solver therefore preconditions CG with a geometric
+ *    MULTIGRID V-cycle: the same problem on grids 2×, 4×… coarser carries the
+ *    smooth, whole-part modes, and a few damped-Jacobi sweeps per level clean
+ *    up the rest. (A simpler coarse-to-fine starting guess was tried first
+ *    and measured SLOWER than no guess at all: the interpolated guess is
+ *    right to ~85% in displacement but its residual is 80× the load, all of
+ *    it short-wavelength, which CG then spends hundreds of iterations on.)
  *
  * Units: mm, N, MPa (N/mm²), tonne/mm³ for density — a consistent set, so
  * no conversion factors appear below except where g/cm³ enters.
@@ -83,7 +88,7 @@ export interface FeaProblem {
 }
 
 export interface FeaOptions {
-  /** CG iteration cap on the finest level. Default 6000. */
+  /** Outer CG iteration cap. Default 2000. */
   maxIterations?: number;
   /** Relative residual ‖r‖/‖b‖ to stop at. Default 1e-6. */
   tolerance?: number;
@@ -91,8 +96,12 @@ export interface FeaOptions {
   onProgress?: (fraction: number) => void;
   /** Polled every few iterations; true aborts with `FeaCancelledError`. */
   shouldCancel?: () => boolean;
-  /** Disable the coarse-to-fine cascade (tests, debugging). */
-  disableCascade?: boolean;
+  /**
+   * Preconditioner. "auto" (default) uses multigrid from
+   * `MULTIGRID_MIN_ELEMENTS` elements up and plain Jacobi below, where the
+   * V-cycle's overhead costs more than the iterations it saves.
+   */
+  preconditioner?: "auto" | "multigrid" | "jacobi";
 }
 
 export interface FeaResult {
@@ -110,10 +119,10 @@ export interface FeaResult {
   maxDisplacementNode: number;
   /** ½·uᵀ·f in N·mm. */
   strainEnergyNmm: number;
-  /** Iterations spent on the finest level. */
+  /** Outer CG iterations. */
   iterations: number;
   converged: boolean;
-  /** Final relative residual on the finest level. */
+  /** Final relative residual ‖r‖/‖b‖. */
   residual: number;
   /** Solid voxels that took part in the solve. */
   elementCount: number;
@@ -264,7 +273,7 @@ function labelBodies(grid: VoxelGrid): { labels: Int32Array; count: number } {
   return { labels, count };
 }
 
-/** One level of the cascade: a compact, solver-ready system. */
+/** One level of the multigrid hierarchy: a compact, solver-ready system. */
 interface Level {
   nx: number;
   ny: number;
@@ -283,6 +292,10 @@ interface Level {
   fixed: Uint8Array;
   /** Right-hand side, 3 per compact node. */
   rhs: Float64Array;
+  /** Element matrix for this level's voxel size. */
+  Ke: Float64Array;
+  /** Assembled diagonal (Jacobi), 0 on fixed DOF. */
+  diag: Float64Array;
 }
 
 function buildLevel(
@@ -293,7 +306,8 @@ function buildLevel(
   include: Uint8Array,
   scaleByVoxel: Float32Array | Float64Array | null,
   fixedLattice: Uint8Array,
-  forceLattice: Float64Array
+  forceLattice: Float64Array,
+  keUnit: Float64Array
 ): Level {
   const NX = nx + 1;
   const NY = ny + 1;
@@ -339,7 +353,27 @@ function buildLevel(
       rhs[id * 3 + 2] = forceLattice[n * 3 + 2];
     }
   }
-  return { nx, ny, nz, h, elementVoxel, conn, scale, nodeMap, nodeCount, fixed, rhs };
+  // The element matrix is linear in h, so the unit matrix serves every level.
+  const Ke = new Float64Array(576);
+  for (let i = 0; i < 576; i++) Ke[i] = keUnit[i] * h;
+  const diag = new Float64Array(nodeCount * 3);
+  for (let el = 0; el < elementCount; el++) {
+    for (let a = 0; a < 8; a++) {
+      const id = conn[el * 8 + a] * 3;
+      for (let d = 0; d < 3; d++) {
+        const q = a * 3 + d;
+        diag[id + d] += Ke[q * 24 + q] * scale[el];
+      }
+    }
+  }
+  for (let n = 0; n < nodeCount; n++) {
+    if (fixed[n]) {
+      diag[n * 3] = 0;
+      diag[n * 3 + 1] = 0;
+      diag[n * 3 + 2] = 0;
+    }
+  }
+  return { nx, ny, nz, h, elementVoxel, conn, scale, nodeMap, nodeCount, fixed, rhs, Ke, diag };
 }
 
 /**
@@ -414,9 +448,9 @@ function coarsen(
 }
 
 /** y = K·x on a level (fixed DOF rows/columns removed). */
-function applyStiffness(level: Level, Ke: Float64Array, x: Float64Array, y: Float64Array): void {
+function applyStiffness(level: Level, x: Float64Array, y: Float64Array): void {
   y.fill(0);
-  const { conn, scale, fixed } = level;
+  const { conn, scale, fixed, Ke } = level;
   const elementCount = scale.length;
   const ue = new Float64Array(24);
   for (let e = 0; e < elementCount; e++) {
@@ -447,102 +481,30 @@ function applyStiffness(level: Level, Ke: Float64Array, x: Float64Array, y: Floa
   }
 }
 
-interface CgOutcome {
-  iterations: number;
-  converged: boolean;
-  residual: number;
+/**
+ * Trilinear transfer between a level and the next coarser one.
+ *
+ * Each free fine node averages its (up to 8, possibly coincident) coarse
+ * parents. Parents outside the coarse body are skipped and the rest
+ * renormalised; fixed parents count toward the weight but contribute zero,
+ * which is exactly what interpolation next to a fixture should do.
+ * Restriction is the transpose, which keeps the V-cycle symmetric.
+ */
+interface Transfer {
+  /** 8 coarse compact ids per fine compact node (−1 = unused). */
+  parents: Int32Array;
+  /** Weight of each listed parent, per fine node (0 for fixed fine nodes). */
+  weight: Float64Array;
 }
 
-function conjugateGradient(
-  level: Level,
-  Ke: Float64Array,
-  x: Float64Array,
-  maxIterations: number,
-  tolerance: number,
-  shouldCancel: (() => boolean) | undefined,
-  onIteration: ((iteration: number, residual: number) => void) | undefined
-): CgOutcome {
-  const n = level.nodeCount * 3;
-  const { rhs, fixed, conn, scale } = level;
-
-  // Jacobi preconditioner: the assembled diagonal.
-  const diag = new Float64Array(n);
-  for (let e = 0; e < scale.length; e++) {
-    for (let a = 0; a < 8; a++) {
-      const id = conn[e * 8 + a] * 3;
-      for (let d = 0; d < 3; d++) {
-        const q = a * 3 + d;
-        diag[id + d] += Ke[q * 24 + q] * scale[e];
-      }
-    }
-  }
-  for (let i = 0; i < fixed.length; i++) {
-    if (fixed[i]) {
-      x[i * 3] = 0;
-      x[i * 3 + 1] = 0;
-      x[i * 3 + 2] = 0;
-    }
-  }
-
-  let bNorm = 0;
-  for (let i = 0; i < n; i++) bNorm += rhs[i] * rhs[i];
-  bNorm = Math.sqrt(bNorm);
-  if (bNorm === 0) {
-    x.fill(0);
-    return { iterations: 0, converged: true, residual: 0 };
-  }
-
-  const r = new Float64Array(n);
-  const z = new Float64Array(n);
-  const p = new Float64Array(n);
-  const Ap = new Float64Array(n);
-  applyStiffness(level, Ke, x, Ap);
-  let rz = 0;
-  let rNorm = 0;
-  for (let i = 0; i < n; i++) {
-    r[i] = rhs[i] - Ap[i];
-    z[i] = diag[i] > 0 ? r[i] / diag[i] : 0;
-    p[i] = z[i];
-    rz += r[i] * z[i];
-    rNorm += r[i] * r[i];
-  }
-  let residual = Math.sqrt(rNorm) / bNorm;
-  let iteration = 0;
-  while (residual > tolerance && iteration < maxIterations) {
-    if (shouldCancel && (iteration & 7) === 0 && shouldCancel()) throw new FeaCancelledError();
-    applyStiffness(level, Ke, p, Ap);
-    let pAp = 0;
-    for (let i = 0; i < n; i++) pAp += p[i] * Ap[i];
-    if (!(pAp > 0)) break; // singular or numerically exhausted
-    const alpha = rz / pAp;
-    rNorm = 0;
-    let rzNext = 0;
-    for (let i = 0; i < n; i++) {
-      x[i] += alpha * p[i];
-      const ri = r[i] - alpha * Ap[i];
-      r[i] = ri;
-      const zi = diag[i] > 0 ? ri / diag[i] : 0;
-      z[i] = zi;
-      rzNext += ri * zi;
-      rNorm += ri * ri;
-    }
-    const beta = rzNext / rz;
-    rz = rzNext;
-    for (let i = 0; i < n; i++) p[i] = z[i] + beta * p[i];
-    residual = Math.sqrt(rNorm) / bNorm;
-    iteration++;
-    if (onIteration) onIteration(iteration, residual);
-  }
-  return { iterations: iteration, converged: residual <= tolerance, residual };
-}
-
-/** Trilinear interpolation of a coarse solution onto the next finer level. */
-function prolong(coarse: Level, xCoarse: Float64Array, fine: Level, xFine: Float64Array): void {
+function buildTransfer(fine: Level, coarse: Level): Transfer {
   const FNX = fine.nx + 1;
   const FNY = fine.ny + 1;
   const FNZ = fine.nz + 1;
   const CNX = coarse.nx + 1;
   const CNY = coarse.ny + 1;
+  const parents = new Int32Array(fine.nodeCount * 8).fill(-1);
+  const weight = new Float64Array(fine.nodeCount);
   for (let k = 0; k < FNZ; k++) {
     const k0 = k >> 1;
     const k1 = Math.min(coarse.nz, (k + 1) >> 1);
@@ -554,28 +516,243 @@ function prolong(coarse: Level, xCoarse: Float64Array, fine: Level, xFine: Float
         if (id === -1 || fine.fixed[id]) continue;
         const i0 = i >> 1;
         const i1 = Math.min(coarse.nx, (i + 1) >> 1);
-        // The 8 (possibly coincident) coarse parents carry equal weight;
-        // parents outside the coarse body are skipped and the rest renormalised.
-        let sx = 0, sy = 0, sz = 0, w = 0;
+        let active = 0;
         for (let c = 0; c < 8; c++) {
           const ci = c & 1 ? i1 : i0;
           const cj = c & 2 ? j1 : j0;
           const ck = c & 4 ? k1 : k0;
           const cid = coarse.nodeMap[ci + CNX * (cj + CNY * ck)];
           if (cid === -1) continue;
-          sx += xCoarse[cid * 3];
-          sy += xCoarse[cid * 3 + 1];
-          sz += xCoarse[cid * 3 + 2];
-          w++;
+          active++;
+          if (!coarse.fixed[cid]) parents[id * 8 + c] = cid;
         }
-        if (w > 0) {
-          xFine[id * 3] = sx / w;
-          xFine[id * 3 + 1] = sy / w;
-          xFine[id * 3 + 2] = sz / w;
-        }
+        if (active > 0) weight[id] = 1 / active;
       }
     }
   }
+  return { parents, weight };
+}
+
+/** fine += P·coarse */
+function prolongAdd(t: Transfer, coarse: Float64Array, fine: Float64Array): void {
+  const { parents, weight } = t;
+  for (let id = 0; id < weight.length; id++) {
+    const w = weight[id];
+    if (w === 0) continue;
+    let sx = 0, sy = 0, sz = 0;
+    for (let c = 0; c < 8; c++) {
+      const cid = parents[id * 8 + c];
+      if (cid === -1) continue;
+      sx += coarse[cid * 3];
+      sy += coarse[cid * 3 + 1];
+      sz += coarse[cid * 3 + 2];
+    }
+    fine[id * 3] += sx * w;
+    fine[id * 3 + 1] += sy * w;
+    fine[id * 3 + 2] += sz * w;
+  }
+}
+
+/** coarse = Pᵀ·fine */
+function restrict(t: Transfer, fine: Float64Array, coarse: Float64Array): void {
+  coarse.fill(0);
+  const { parents, weight } = t;
+  for (let id = 0; id < weight.length; id++) {
+    const w = weight[id];
+    if (w === 0) continue;
+    const fx = fine[id * 3] * w;
+    const fy = fine[id * 3 + 1] * w;
+    const fz = fine[id * 3 + 2] * w;
+    for (let c = 0; c < 8; c++) {
+      const cid = parents[id * 8 + c];
+      if (cid === -1) continue;
+      coarse[cid * 3] += fx;
+      coarse[cid * 3 + 1] += fy;
+      coarse[cid * 3 + 2] += fz;
+    }
+  }
+}
+
+/** Below this many elements plain Jacobi-CG is measured to be faster. */
+export const MULTIGRID_MIN_ELEMENTS = 3_000;
+
+/** Damped-Jacobi sweeps per side of the V-cycle. */
+const SMOOTH_SWEEPS = 2;
+
+/**
+ * Damping for the Jacobi smoother on one level: ω = 4 / (3·λmax(D⁻¹K)).
+ *
+ * A fixed ω is not safe here. The largest eigenvalue of D⁻¹K depends on the
+ * Poisson ratio (it climbs toward incompressibility) and on the stiffness
+ * contrast between neighbouring elements, and a smoother with ω·λmax > 2
+ * AMPLIFIES error — the V-cycle stops being positive definite and CG breaks
+ * down. So λmax is estimated per level with a short power iteration from a
+ * fixed pseudo-random start (deterministic), padded by 10%.
+ */
+function smootherOmega(level: Level, scratchA: Float64Array, scratchB: Float64Array): number {
+  const { diag } = level;
+  const n = diag.length;
+  let seed = 12345;
+  for (let i = 0; i < n; i++) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    scratchA[i] = diag[i] > 0 ? seed / 0x7fffffff - 0.5 : 0;
+  }
+  let lambda = 1;
+  for (let iter = 0; iter < 15; iter++) {
+    let norm = 0;
+    for (let i = 0; i < n; i++) norm += scratchA[i] * scratchA[i];
+    norm = Math.sqrt(norm);
+    if (!(norm > 0)) return 1;
+    for (let i = 0; i < n; i++) scratchA[i] /= norm;
+    applyStiffness(level, scratchA, scratchB);
+    let next = 0;
+    for (let i = 0; i < n; i++) {
+      const v = diag[i] > 0 ? scratchB[i] / diag[i] : 0;
+      scratchA[i] = v;
+      next += v * v;
+    }
+    lambda = Math.sqrt(next);
+  }
+  return 4 / (3 * lambda * 1.1);
+}
+
+interface Hierarchy {
+  levels: Level[];
+  transfers: Transfer[];
+  /** Jacobi damping per level. */
+  omega: number[];
+  /** Per-level scratch: correction, residual, K·x. */
+  z: Float64Array[];
+  r: Float64Array[];
+  w: Float64Array[];
+}
+
+/** z = D⁻¹·r (plain Jacobi). */
+function jacobi(level: Level, r: Float64Array, z: Float64Array): void {
+  const { diag } = level;
+  for (let i = 0; i < z.length; i++) z[i] = diag[i] > 0 ? r[i] / diag[i] : 0;
+}
+
+/** One multigrid V-cycle: approximately solve K·z = r on level `l`. */
+function vCycle(h: Hierarchy, l: number, r: Float64Array, z: Float64Array): void {
+  const level = h.levels[l];
+  const { diag } = level;
+  const n = z.length;
+  if (l === h.levels.length - 1) {
+    // Coarsest level: a short inner CG. It makes the preconditioner slightly
+    // non-linear, which is why the outer iteration is FLEXIBLE CG.
+    z.fill(0);
+    pcg(level, r, z, 200, 1e-3, null, undefined, undefined);
+    return;
+  }
+  const w = h.w[l];
+  const SMOOTH_OMEGA = h.omega[l];
+  // Pre-smoothing from a zero guess: the first sweep needs no matvec.
+  for (let i = 0; i < n; i++) z[i] = diag[i] > 0 ? (SMOOTH_OMEGA * r[i]) / diag[i] : 0;
+  for (let s = 1; s < SMOOTH_SWEEPS; s++) {
+    applyStiffness(level, z, w);
+    for (let i = 0; i < n; i++) if (diag[i] > 0) z[i] += (SMOOTH_OMEGA * (r[i] - w[i])) / diag[i];
+  }
+  // Coarse-grid correction.
+  applyStiffness(level, z, w);
+  for (let i = 0; i < n; i++) w[i] = r[i] - w[i];
+  const rc = h.r[l + 1];
+  const zc = h.z[l + 1];
+  restrict(h.transfers[l], w, rc);
+  vCycle(h, l + 1, rc, zc);
+  prolongAdd(h.transfers[l], zc, z);
+  // Post-smoothing (same count as pre-smoothing keeps the cycle symmetric).
+  for (let s = 0; s < SMOOTH_SWEEPS; s++) {
+    applyStiffness(level, z, w);
+    for (let i = 0; i < n; i++) if (diag[i] > 0) z[i] += (SMOOTH_OMEGA * (r[i] - w[i])) / diag[i];
+  }
+}
+
+interface CgOutcome {
+  iterations: number;
+  converged: boolean;
+  residual: number;
+}
+
+/**
+ * Flexible preconditioned CG for K·x = b on one level. With `hierarchy` the
+ * preconditioner is a V-cycle starting at that level's index 0; without, it
+ * is plain Jacobi. `x` holds the starting guess and receives the solution.
+ */
+function pcg(
+  level: Level,
+  b: Float64Array,
+  x: Float64Array,
+  maxIterations: number,
+  tolerance: number,
+  hierarchy: Hierarchy | null,
+  shouldCancel: (() => boolean) | undefined,
+  onIteration: ((iteration: number, residual: number) => void) | undefined
+): CgOutcome {
+  const n = level.nodeCount * 3;
+  let bNorm = 0;
+  for (let i = 0; i < n; i++) bNorm += b[i] * b[i];
+  bNorm = Math.sqrt(bNorm);
+  if (bNorm === 0) {
+    x.fill(0);
+    return { iterations: 0, converged: true, residual: 0 };
+  }
+  const precondition = (res: Float64Array, out: Float64Array): void => {
+    if (hierarchy) vCycle(hierarchy, 0, res, out);
+    else jacobi(level, res, out);
+  };
+
+  const r = new Float64Array(n);
+  const rPrev = new Float64Array(n);
+  const z = new Float64Array(n);
+  const p = new Float64Array(n);
+  const Ap = new Float64Array(n);
+  applyStiffness(level, x, Ap);
+  let rNorm = 0;
+  for (let i = 0; i < n; i++) {
+    r[i] = level.diag[i] > 0 ? b[i] - Ap[i] : 0;
+    rNorm += r[i] * r[i];
+  }
+  precondition(r, z);
+  let rz = 0;
+  for (let i = 0; i < n; i++) {
+    p[i] = z[i];
+    rz += r[i] * z[i];
+  }
+  let residual = Math.sqrt(rNorm) / bNorm;
+  let iteration = 0;
+  while (residual > tolerance && iteration < maxIterations) {
+    if (shouldCancel && shouldCancel()) throw new FeaCancelledError();
+    applyStiffness(level, p, Ap);
+    let pAp = 0;
+    for (let i = 0; i < n; i++) pAp += p[i] * Ap[i];
+    if (!(pAp > 0) || !(rz > 0)) break; // singular or numerically exhausted
+    const alpha = rz / pAp;
+    rNorm = 0;
+    for (let i = 0; i < n; i++) {
+      x[i] += alpha * p[i];
+      rPrev[i] = r[i];
+      const ri = r[i] - alpha * Ap[i];
+      r[i] = ri;
+      rNorm += ri * ri;
+    }
+    residual = Math.sqrt(rNorm) / bNorm;
+    iteration++;
+    if (onIteration) onIteration(iteration, residual);
+    if (residual <= tolerance) break;
+    precondition(r, z);
+    // Polak-Ribière β: tolerant of a preconditioner that is not exactly linear.
+    let rzNext = 0;
+    let rzMixed = 0;
+    for (let i = 0; i < n; i++) {
+      rzNext += r[i] * z[i];
+      rzMixed += rPrev[i] * z[i];
+    }
+    const beta = Math.max(0, (rzNext - rzMixed) / rz);
+    rz = rzNext;
+    for (let i = 0; i < n; i++) p[i] = z[i] + beta * p[i];
+  }
+  return { iterations: iteration, converged: residual <= tolerance, residual };
 }
 
 /** True when the points are not all on one line (a single line fixes no rotation about itself). */
@@ -609,7 +786,7 @@ export function solveFea(problem: FeaProblem, options: FeaOptions = {}): FeaResu
   const NX = lattice.nx;
   const NY = lattice.ny;
   const tolerance = options.tolerance ?? 1e-6;
-  const maxIterations = options.maxIterations ?? 6000;
+  const maxIterations = options.maxIterations ?? 2000;
 
   if (problem.fixedNodes.length !== lattice.count) {
     throw new Error("fixedNodes must have one entry per lattice node");
@@ -719,12 +896,14 @@ export function solveFea(problem: FeaProblem, options: FeaOptions = {}): FeaResu
     }
   }
 
-  // Build the cascade, finest first.
+  // Build the multigrid hierarchy, finest first.
+  const keUnit = elementStiffness(1, problem.youngMpa, problem.poisson);
   const scaleFine = problem.stiffnessScale ?? null;
   const levels: Level[] = [
-    buildLevel(nx, ny, nz, h, include, scaleFine, problem.fixedNodes, force),
+    buildLevel(nx, ny, nz, h, include, scaleFine, problem.fixedNodes, force, keUnit),
   ];
-  if (!options.disableCascade) {
+  const mode = options.preconditioner ?? "auto";
+  if (mode === "multigrid" || (mode === "auto" && elementCount >= MULTIGRID_MIN_ELEMENTS)) {
     let cur: {
       nx: number;
       ny: number;
@@ -735,56 +914,47 @@ export function solveFea(problem: FeaProblem, options: FeaOptions = {}): FeaResu
       fixed: Uint8Array;
       force: Float64Array;
     } = { nx, ny, nz, h, include, scale: scaleFine, fixed: problem.fixedNodes, force };
-    while (Math.min(cur.nx, cur.ny, cur.nz) >= 4 && levels[levels.length - 1].scale.length > 400) {
+    while (levels[levels.length - 1].nodeCount > 300 && Math.max(cur.nx, cur.ny, cur.nz) >= 4 && levels.length < 12) {
       const next = coarsen(cur, cur.include, cur.scale, cur.fixed, cur.force);
-      const level = buildLevel(next.nx, next.ny, next.nz, next.h, next.include, next.scale, next.fixed, next.force);
-      let fixedCount = 0;
-      for (let i = 0; i < level.fixed.length; i++) fixedCount += level.fixed[i];
-      // A coarse level that lost its fixture is useless as a guess.
-      if (fixedCount < 3) break;
+      const level = buildLevel(next.nx, next.ny, next.nz, next.h, next.include, next.scale, next.fixed, next.force, keUnit);
+      let freeCount = 0;
+      for (let i = 0; i < level.fixed.length; i++) if (!level.fixed[i]) freeCount++;
+      // A coarse level that is entirely fixture has nothing left to correct.
+      if (freeCount === 0) break;
       levels.push(level);
       cur = next;
     }
   }
-
-  // The element matrix is linear in h, so one matrix at h = 1 serves all levels.
-  const KeUnit = elementStiffness(1, problem.youngMpa, problem.poisson);
-  const keFor = (levelH: number): Float64Array => {
-    const out = new Float64Array(576);
-    for (let i = 0; i < 576; i++) out[i] = KeUnit[i] * levelH;
-    return out;
-  };
-
-  let guess: Float64Array | null = null;
-  let outcome: CgOutcome = { iterations: 0, converged: false, residual: 1 };
-  const logTol = Math.log(tolerance);
-  for (let l = levels.length - 1; l >= 0; l--) {
-    const level = levels[l];
-    const x = new Float64Array(level.nodeCount * 3);
-    if (guess) prolong(levels[l + 1], guess, level, x);
-    const finest = l === 0;
-    // Coarse levels only seed the next one; a loose tolerance is enough.
-    const levelTol = finest ? tolerance : Math.max(tolerance, 1e-4);
-    const levelMax = finest ? maxIterations : Math.min(maxIterations, 2000);
-    outcome = conjugateGradient(
-      level,
-      keFor(level.h),
-      x,
-      levelMax,
-      levelTol,
-      options.shouldCancel,
-      finest && options.onProgress
-        ? (_iteration, residual) => {
-            // Residual falls roughly geometrically, so its log is the honest progress bar.
-            const f = Math.min(1, Math.max(0, Math.log(Math.max(residual, 1e-300)) / logTol));
-            (options.onProgress as (f: number) => void)(0.05 + 0.9 * f);
-          }
-        : undefined
-    );
-    guess = x;
+  const transfers: Transfer[] = [];
+  for (let l = 0; l + 1 < levels.length; l++) transfers.push(buildTransfer(levels[l], levels[l + 1]));
+  let hierarchy: Hierarchy | null = null;
+  if (levels.length > 1) {
+    const z = levels.map((lv) => new Float64Array(lv.nodeCount * 3));
+    const r = levels.map((lv) => new Float64Array(lv.nodeCount * 3));
+    const w = levels.map((lv) => new Float64Array(lv.nodeCount * 3));
+    const omega = levels.map((lv, l) => smootherOmega(lv, z[l], w[l]));
+    hierarchy = { levels, transfers, omega, z, r, w };
   }
+
+  const logTol = Math.log(tolerance);
+  const u = new Float64Array(levels[0].nodeCount * 3);
+  const outcome = pcg(
+    levels[0],
+    levels[0].rhs,
+    u,
+    maxIterations,
+    tolerance,
+    hierarchy,
+    options.shouldCancel,
+    options.onProgress
+      ? (_iteration, residual) => {
+          // Residual falls roughly geometrically, so its log is the honest progress bar.
+          const f = Math.min(1, Math.max(0, Math.log(Math.max(residual, 1e-300)) / logTol));
+          (options.onProgress as (f: number) => void)(0.05 + 0.9 * f);
+        }
+      : undefined
+  );
   const fineLevel = levels[0];
-  const u = guess as Float64Array;
 
   // Scatter back to the lattice and post-process.
   const displacements = new Float64Array(lattice.count * 3);

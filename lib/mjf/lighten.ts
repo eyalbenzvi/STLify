@@ -250,20 +250,17 @@ export function planDrainHoles(grid: VoxelGrid, holesPerCavity: number, diameter
       // Walk out through the wall until open air (an empty, non-trapped voxel).
       let steps = 0;
       let exited = false;
-      for (;;) {
+      while (!exited) {
         i += dir.x; j += dir.y; k += dir.z;
         steps++;
-        if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) {
-          exited = true;
-          break;
-        }
-        const idx = gridIndex(grid, i, j, k);
-        if (!data[idx] && !report.trappedMask[idx]) {
-          exited = true;
-          break;
+        // Leaving the grid, or reaching an empty voxel that is not part of a
+        // sealed void, both mean open air.
+        if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) exited = true;
+        else {
+          const idx = gridIndex(grid, i, j, k);
+          exited = !data[idx] && !report.trappedMask[idx];
         }
       }
-      if (!exited) continue;
       holes.push({
         fromMm: { x: start.x - dir.x * diameterMm, y: start.y - dir.y * diameterMm, z: start.z - dir.z * diameterMm },
         direction: dir,

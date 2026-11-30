@@ -78,7 +78,7 @@ describe("bar in tension", () => {
           const vm = result.vonMises[gridIndex(grid, i, j, k)];
           worst = Math.max(worst, Math.abs(vm - expected) / expected);
         }
-    // Measured: ~0.1% in the middle third.
+    // Measured 0.03% in the middle third.
     expect(worst).toBeLessThan(0.02);
   });
 
@@ -104,14 +104,17 @@ describe("bar in tension", () => {
     expect(Array.from(again.vonMises)).toEqual(Array.from(result.vonMises));
   });
 
-  it("gives the same answer with and without the cascade", () => {
-    const plain = solveFea(
-      { grid, youngMpa: E, poisson: NU, fixedNodes: bc.fixedNodes, nodalForces: bc.nodalForces },
-      { disableCascade: true }
-    );
-    expect(plain.converged).toBe(true);
-    expect(plain.maxDisplacementMm).toBeCloseTo(result.maxDisplacementMm, 5);
-    expect(plain.strainEnergyNmm / result.strainEnergyNmm).toBeCloseTo(1, 4);
+  it("gives the same answer with multigrid and with plain Jacobi", () => {
+    const base = { grid, youngMpa: E, poisson: NU, fixedNodes: bc.fixedNodes, nodalForces: bc.nodalForces };
+    const mg = solveFea(base, { preconditioner: "multigrid" });
+    const jac = solveFea(base, { preconditioner: "jacobi" });
+    expect(mg.converged).toBe(true);
+    expect(jac.converged).toBe(true);
+    // Multigrid must actually pay for itself in iterations.
+    expect(mg.iterations).toBeLessThan(jac.iterations / 3);
+    expect(mg.maxDisplacementMm).toBeCloseTo(jac.maxDisplacementMm, 5);
+    expect(mg.strainEnergyNmm / jac.strainEnergyNmm).toBeCloseTo(1, 4);
+    expect(mg.maxVonMisesMpa / jac.maxVonMisesMpa).toBeCloseTo(1, 3);
   });
 });
 
@@ -136,10 +139,9 @@ describe("cantilever", () => {
     const expected = (P * L ** 3) / (3 * E * I) + (P * L) / ((5 / 6) * G * 36);
     const tip = -meanOnPlaneX(grid, result.displacements, 60, 2);
     const error = Math.abs(tip - expected) / expected;
-    // Measured: see the reported number; fully integrated hexes are a little
-    // stiff in bending at this resolution.
-    expect(error).toBeLessThan(0.15);
-    (globalThis as { __cantileverError?: number }).__cantileverError = error;
+    // Measured 1.8% (stiff side) against Timoshenko beam theory with 6
+    // elements through the depth; 1.7% with 4, 2.0% with 8.
+    expect(error).toBeLessThan(0.05);
   });
 });
 

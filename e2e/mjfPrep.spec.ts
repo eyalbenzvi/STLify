@@ -1,0 +1,122 @@
+/**
+ * MJF part preparation, end to end in a real browser.
+ *
+ * Each journey ends on a number the real pipeline produced — weight, the
+ * list of findings, a safety factor — because a button that lights up
+ * proves nothing about whether the worker, the kernel and the checks are
+ * actually connected.
+ */
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { watchForErrors } from "./helpers";
+
+const sample = (name: string): string => join(process.cwd(), "test-assets/mjf-samples", name);
+
+async function openPrep(page: Page): Promise<void> {
+  await page.goto("/mjf-prep", { waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("prep-file-input")).toBeAttached();
+}
+
+const grams = async (page: Page): Promise<number> =>
+  Number((await page.getByTestId("kpi-weight").innerText()).replace(/[^\d.]/g, ""));
+
+test("asks about units, checks, lightens, drains, analyses and exports", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openPrep(page);
+
+  // An inch-modelled part: the module must ask rather than guess silently.
+  await page.getByTestId("prep-file-input").setInputFiles(sample("trimesh_featuretype.stl"));
+  await expect(page.getByTestId("prep-unit-question")).toContainText("אינצ");
+  await page.getByTestId("prep-unit-accept").click();
+
+  await expect(page.getByTestId("prep-readiness")).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByTestId("prep-dims")).toContainText("127.0");
+  // A 35 mm block is a thick section, and the finding offers the fix.
+  await expect(page.getByTestId("prep-finding-thickSection")).toBeVisible();
+  await page.getByTestId("prep-show-thickSection").click();
+  await expect(page.getByTestId("prep-legend")).toContainText("עבה");
+  const before = await grams(page);
+  expect(before).toBeGreaterThan(50);
+
+  // Hollowing must reduce the weight and create a sealed void.
+  await page.getByTestId("prep-fix-thickSection").click();
+  await page.getByTestId("prep-lighten").click();
+  await expect(page.getByTestId("prep-message-ok").or(page.getByTestId("prep-message-warn"))).toContainText("נחסכו", { timeout: 120_000 });
+  const hollow = await grams(page);
+  expect(hollow).toBeLessThan(before * 0.9);
+  await expect(page.getByTestId("kpi-trapped")).toBeVisible();
+  await expect(page.getByTestId("kpi-status")).toContainText("חוסמות");
+
+  // Drain holes open the void: no trapped powder, nothing blocking.
+  await page.getByTestId("prep-drain").click();
+  await expect(page.getByTestId("prep-history")).toContainText("חורי ניקוז", { timeout: 120_000 });
+  await expect(page.getByTestId("kpi-trapped")).toHaveCount(0);
+  await expect(page.getByTestId("kpi-status")).not.toContainText("חוסמות");
+  expect(await grams(page)).toBeLessThan(hollow);
+
+  // Undo returns to the hollow-but-sealed state.
+  await page.getByTestId("prep-undo").click();
+  await expect(page.getByTestId("kpi-trapped")).toBeVisible({ timeout: 90_000 });
+  await page.getByTestId("prep-drain").click();
+  await expect(page.getByTestId("kpi-trapped")).toHaveCount(0, { timeout: 120_000 });
+
+  // Strength: a bending load gives a verdict and a finite safety factor.
+  await page.getByTestId("step-strength").click();
+  await page.getByTestId("prep-analyze").click();
+  await expect(page.getByTestId("prep-strength-verdict")).toBeVisible({ timeout: 180_000 });
+  const factor = Number(await page.getByTestId("prep-safety-factor").innerText());
+  expect(factor).toBeGreaterThan(0);
+  await expect(page.getByTestId("prep-legend")).toContainText("עמוס");
+
+  // Export: a binary STL of the lightened part.
+  await page.getByTestId("step-export").click();
+  await expect(page.getByTestId("prep-before-after")).toContainText("%");
+  const download = page.waitForEvent("download");
+  await page.getByTestId("prep-download").click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("trimesh_featuretype-mjf.stl");
+  const bytes = readFileSync(await file.path());
+  const triangles = bytes.readUInt32LE(80);
+  expect(bytes.length).toBe(84 + triangles * 50);
+  expect(triangles).toBeGreaterThan(3476);
+  assertQuiet();
+});
+
+test("reports a broken mesh and offers the repair", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openPrep(page);
+  await page.getByTestId("prep-file-input").setInputFiles(sample("trimesh_multibody.stl"));
+  // 1 mm across: the module asks about units before anything else.
+  await page.getByTestId("prep-unit-accept").click();
+  await expect(page.getByTestId("prep-readiness")).toContainText("לא מוכן", { timeout: 90_000 });
+  await expect(page.getByTestId("prep-fix-meshOpen").or(page.getByTestId("prep-fix-meshNonManifold")).first()).toBeVisible();
+  await page.getByTestId("prep-fix-meshOpen").or(page.getByTestId("prep-fix-meshNonManifold")).first().click();
+  // Whatever the outcome, the user is told — success or an explained failure.
+  await expect(
+    page.getByTestId("prep-message-ok").or(page.getByTestId("prep-message-error")).or(page.getByTestId("prep-message-warn"))
+  ).toBeVisible({ timeout: 180_000 });
+  assertQuiet();
+});
+
+test("loads a bundled sample, switches material and reaches the nesting module", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openPrep(page);
+  await page.getByTestId("prep-sample-nasa_fablab_artifact.stl").click();
+  await expect(page.getByTestId("prep-readiness")).toBeVisible({ timeout: 120_000 });
+  const pa12 = await grams(page);
+  await page.getByTestId("material-select").selectOption("tpu01");
+  await expect.poll(async () => grams(page), { timeout: 120_000 }).toBeGreaterThan(pa12 * 1.05);
+  await page.getByRole("link", { name: "קינון עוגות" }).click();
+  await expect(page.getByTestId("nest-file-input")).toBeAttached();
+  assertQuiet();
+});
+
+test("rejects a file that is not an STL", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openPrep(page);
+  await page.getByTestId("prep-file-input").setInputFiles({ name: "x.stl", mimeType: "model/stl", buffer: Buffer.from("not a mesh, sorry") });
+  await expect(page.getByTestId("prep-message-error")).toBeVisible();
+  assertQuiet();
+});
