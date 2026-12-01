@@ -163,7 +163,7 @@ export function LabelCard(props: LabelCardProps) {
   const fieldHe = (n: number): string => `נוסף אזור תווית ל-${n} תווים. המזהה ייכתב לכל עותק בשלב הייצוא של הקינון.`;
   return (
     <details className="rounded-lg border border-slate-200 p-3" data-testid="prep-label">
-      <summary className="cursor-pointer text-sm font-bold text-slate-700">
+      <summary className="cursor-pointer max-lg:py-2.5 text-sm font-bold text-slate-700">
         תווית
         <span className="ms-2 text-xs font-normal text-slate-500">טקסט או מספר הזמנה על החלק, או מקום למזהה של כל עותק</span>
       </summary>

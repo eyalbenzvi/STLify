@@ -10,6 +10,7 @@ import { DRAIN_SIDES, type DrainSide } from "@/lib/mjf/lighten";
 import { DEFAULT_PREP } from "@/lib/mjf/profiles";
 import { NumberInput, PrimaryButton, SecondaryButton } from "../ModuleShell";
 import type { HoleSpec } from "./shared";
+import { DesktopOnlyLine, useDesktop } from "./useDesktop";
 
 export interface DrainCardProps {
   /** The card's element, so a note elsewhere can scroll to it. */
@@ -42,6 +43,7 @@ export interface DrainCardProps {
 }
 
 export function DrainCard(props: DrainCardProps) {
+  const desktop = useDesktop();
   const { cardRef, trapped, drainSides, onDrainSidesChange, drainDiameter, onDrainDiameterChange, disabled, picking, onTogglePicking } = props;
   const { drainNotes, holeSpecs, drilled, drainDirty, onPreview, onEditHole, onDrill } = props;
   const DrainButton = trapped || drilled ? PrimaryButton : SecondaryButton;
@@ -51,13 +53,13 @@ export function DrainCard(props: DrainCardProps) {
       <p className="mb-3 text-xs leading-relaxed text-slate-500">
         {trapped
           ? "יש בחלק חלל שהאבקה כלואה בו. חורי הניקוז משמשים לניקוי האבקה אחרי ההדפסה, בהתזה ובאוויר דחוס: שני חורים בצדדים מנוגדים מאפשרים לנשוף מצד אחד ולהוציא מהשני. בחרו צדדים שאינם פאות נראות; הצדדים מתייחסים לחלק כפי שהוא מוצג כאן."
-          : "לא נמצא כרגע חלל שהאבקה כלואה בו. אפשר עדיין להוסיף חור ידנית בלחיצה על החלק."}
+          : `לא נמצא כרגע חלל שהאבקה כלואה בו. ${desktop ? "אפשר עדיין להוסיף חור ידנית בלחיצה על החלק." : "חור ידני אפשר להוסיף במחשב."}`}
       </p>
       <fieldset className="mb-3">
         <legend className="mb-1 text-sm text-slate-600">מאילו צדדים לקדוח</legend>
         <div className="grid grid-cols-2 gap-x-3 gap-y-1">
           {DRAIN_SIDES.map((side) => (
-            <label key={side.id} className="flex items-center gap-2 text-sm">
+            <label key={side.id} className="flex items-center gap-2 text-sm max-lg:min-h-10">
               <input
                 type="checkbox"
                 checked={drainSides.includes(side.id)}
@@ -84,10 +86,17 @@ export function DrainCard(props: DrainCardProps) {
         <SecondaryButton onClick={onPreview} disabled={disabled || drainSides.length === 0} testId="prep-drain-preview">
           הצע חורים והצג על החלק
         </SecondaryButton>
-        <SecondaryButton onClick={onTogglePicking} disabled={disabled} testId="prep-drain-pick">
-          {picking ? "סיום הוספה ידנית" : "הוסף חור בלחיצה על החלק"}
-        </SecondaryButton>
+        {desktop && (
+          <SecondaryButton onClick={onTogglePicking} disabled={disabled} testId="prep-drain-pick">
+            {picking ? "סיום הוספה ידנית" : "הוסף חור בלחיצה על החלק"}
+          </SecondaryButton>
+        )}
       </div>
+      {!desktop && (
+        <div className="mt-2">
+          <DesktopOnlyLine testId="prep-drain-pick-desktop-only" whatHe="הוספת חור בלחיצה על החלק." />
+        </div>
+      )}
       {picking && (
         <p className="mt-2 rounded bg-blue-50 px-2 py-1.5 text-xs text-blue-800" data-testid="prep-drain-picking">
           לחצו על החלק במקום שבו רוצים חור. החור נקדח בניצב למשטח, בעומק הדופן באותה נקודה.

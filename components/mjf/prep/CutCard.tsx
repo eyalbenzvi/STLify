@@ -169,7 +169,7 @@ export function CutCard(props: CutCardProps) {
         }
       }}
     >
-      <summary className="cursor-pointer text-sm font-bold text-slate-700">
+      <summary className="cursor-pointer max-lg:py-2.5 text-sm font-bold text-slate-700">
         חיתוך לחלקים
         <span className="ms-2 text-xs font-normal text-slate-500">חלק שאינו נכנס לתא נחתך לשניים, עם פינים שמיישרים את ההרכבה</span>
       </summary>

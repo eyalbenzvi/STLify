@@ -167,7 +167,7 @@ export function TextureCard({ desktop, busy, mesh, picking, onRequestPick, onBui
   );
   return (
     <details className="rounded-lg border border-slate-200 p-3" data-testid="prep-texture">
-      <summary className="cursor-pointer text-sm font-bold text-slate-700">
+      <summary className="cursor-pointer max-lg:py-2.5 text-sm font-bold text-slate-700">
         טקסטורה
         <span className="ms-2 text-xs font-normal text-slate-500">דוגמה של נקודות, פסים או יהלומים על פאה ישרה</span>
       </summary>

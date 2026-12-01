@@ -33,7 +33,7 @@ export function CostEstimateCard({ estimate, rates, onRatesChange }: {
       </p>
       <p className="mt-1 text-xs text-slate-400">ההערכה תלויה בחלקים שיודפסו יחד איתו. המספר המדויק מתקבל במודול הקינון.</p>
       <details className="mt-2">
-        <summary className="cursor-pointer text-slate-600">מחירים (נשמרים במכשיר, משותפים עם הקינון)</summary>
+        <summary className="cursor-pointer max-lg:py-2.5 text-slate-600">מחירים (נשמרים במכשיר, משותפים עם הקינון)</summary>
         <div className="mt-2 grid grid-cols-2 gap-3">
           {rate("powderPricePerKg", "מחיר אבקה", `${rates.currencyHe} לק״ג`)}
           {rate("agentsCostPerBuild", "אייג׳נטים", `${rates.currencyHe} לעוגה`)}

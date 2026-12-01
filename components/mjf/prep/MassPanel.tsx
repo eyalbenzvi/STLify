@@ -35,7 +35,7 @@ export function MassPanel({ report, material, showCog, onShowCogChange }: {
   const text = rows.map(([k, v]) => `${k}: ${v}`).join("\n");
   return (
     <details className="rounded-md border border-slate-200 p-3 text-sm" data-testid="prep-mass">
-      <summary className="cursor-pointer font-bold text-slate-700">תכונות מסה</summary>
+      <summary className="cursor-pointer max-lg:py-2.5 font-bold text-slate-700">תכונות מסה</summary>
       {open ? (
         <p className="mt-2 text-slate-600" data-testid="prep-mass-open">אי אפשר לחשב מסה לרשת פתוחה. תקנו את החלק קודם.</p>
       ) : (
@@ -55,7 +55,7 @@ export function MassPanel({ report, material, showCog, onShowCogChange }: {
               </div>
             ))}
           </dl>
-          <label className="mt-2 flex items-center gap-2">
+          <label className="mt-2 flex items-center gap-2 max-lg:min-h-10">
             <input type="checkbox" checked={showCog} onChange={(e) => onShowCogChange(e.target.checked)} data-testid="prep-mass-show-cog" />
             <span>הצג מרכז כובד על החלק</span>
           </label>

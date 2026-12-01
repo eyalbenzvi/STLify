@@ -129,7 +129,7 @@ export function LightenCard(props: LightenCardProps) {
         </PrimaryButton>
       </div>
       <details className="mt-3">
-        <summary className="cursor-pointer text-sm text-slate-600">יש לי משקל יעד</summary>
+        <summary className="cursor-pointer max-lg:py-2.5 text-sm text-slate-600">יש לי משקל יעד</summary>
         <div className="mt-2 flex items-end gap-2">
           <NumberInput labelHe="משקל רצוי" unitHe="גרם" value={targetGrams} min={0} max={100000} onChange={onTargetGramsChange} testId="prep-target" />
           <SecondaryButton onClick={onSolveTarget} disabled={busy || !(targetGrams > 0)} testId="prep-target-solve">

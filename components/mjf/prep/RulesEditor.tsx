@@ -43,7 +43,7 @@ export function RulesEditor({ materialId, materialNameHe, rules, onChange, onRes
   const changed = FIELDS.filter((f) => rules[f.key] !== defaults[f.key]).length;
   return (
     <details className="rounded-md border border-slate-200 p-3" data-testid="prep-rules" open={open} onToggle={(e) => onOpenChange(e.currentTarget.open)}>
-      <summary className="cursor-pointer text-sm font-bold text-slate-700">
+      <summary className="cursor-pointer max-lg:py-2.5 text-sm font-bold text-slate-700">
         ספי הבדיקה ל-{materialNameHe}
         {changed > 0 && <span className="ms-2 text-xs font-normal text-blue-700">● שונה ({changed})</span>}
       </summary>

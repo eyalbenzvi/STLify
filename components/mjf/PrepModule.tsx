@@ -599,7 +599,7 @@ export function PrepModule() {
     const auto = next.filter((h) => h.kind === "auto").length;
     setMessage(
       auto === 0
-        ? { tone: "info", text: "לא נמצא חלל שהאבקה כלואה בו. אם בכל זאת דרוש חור, הוסיפו אותו בלחיצה על החלק." }
+        ? { tone: "info", text: desktop ? "לא נמצא חלל שהאבקה כלואה בו. אם בכל זאת דרוש חור, הוסיפו אותו בלחיצה על החלק." : "לא נמצא חלל שהאבקה כלואה בו. חור ידני אפשר להוסיף במחשב." }
         : { tone: "info", text: `${auto === 1 ? "חור אחד מסומן" : `${auto} חורים מסומנים`} באדום על החלק. אפשר לשנות קוטר, להסיר חור או להוסיף חור בלחיצה, ואז לקדוח.` }
     );
   };
@@ -1441,6 +1441,16 @@ export function PrepModule() {
 
   const cog = report ? centreOfGravity(report, material) : { x: 0, y: 0, z: 0 };
   const statusTone = report && !report.printable ? "error" : report?.warnCount ? "warn" : report ? "ok" : undefined;
+  const statusKpi = report && (
+    <Kpi
+      labelHe="מצב"
+      value={report.printable ? (report.warnCount ? HE.notes(report.warnCount) : "מוכן") : report.errorCount === 1 ? "בעיה חוסמת" : `${report.errorCount} חוסמות`}
+      tone={statusTone}
+      testId="kpi-status"
+      titleHe="הצג את הממצאים"
+      onClick={report.errorCount + report.warnCount > 0 ? () => setStep("check") : undefined}
+    />
+  );
   return (
     <ModuleShell
       current="/mjf-prep"
@@ -1559,18 +1569,13 @@ export function PrepModule() {
       summary={
         report ? (
           <>
+            {/* On a phone the bar is one scrolling line: what matters most comes first. */}
+            {!desktop && statusKpi}
             <Kpi labelHe="חלק" value={name} />
             <Kpi labelHe="משקל" value={`${g1(weight)} ג׳`} testId="kpi-weight" />
             {report.trappedPowderGrams > 0 && <Kpi labelHe="אבקה כלואה" value={`+${g1(report.trappedPowderGrams)} ג׳`} tone="error" testId="kpi-trapped" />}
             <Kpi labelHe="נפח" value={`${(report.mass.volumeMm3 / 1000).toFixed(1)} סמ״ק`} testId="kpi-volume" />
-            <Kpi
-              labelHe="מצב"
-              value={report.printable ? (report.warnCount ? HE.notes(report.warnCount) : "מוכן") : report.errorCount === 1 ? "בעיה חוסמת" : `${report.errorCount} חוסמות`}
-              tone={statusTone}
-              testId="kpi-status"
-              titleHe="הצג את הממצאים"
-              onClick={report.errorCount + report.warnCount > 0 ? () => setStep("check") : undefined}
-            />
+            {desktop && statusKpi}
           </>
         ) : (
           <span className="text-slate-400">{!mesh ? "טענו חלק כדי לראות משקל, נפח ומצב" : busy ? "בודק את החלק…" : "בדיקת החלק לא הושלמה: אין משקל, נפח ומצב. בדקו שוב בשלב ״בדיקה״."}</span>
