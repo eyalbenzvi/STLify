@@ -23,24 +23,28 @@ import { ChamferTool } from "./ChamferTool";
 import { HoleTool } from "./HoleTool";
 import { RibTool } from "./RibTool";
 import { ShellTool } from "./ShellTool";
+import { LoftTool, SweepTool, type SketchToolProps } from "./SweepLoftTool";
 import type { MechToolProps } from "./toolProps";
 
-type MechToolId = "hole" | "rib" | "shell" | "chamfer";
+type MechToolId = "hole" | "rib" | "shell" | "chamfer" | "sweep" | "loft";
 
-interface ToolEntry {
+type ToolEntry = {
   id: MechToolId;
   labelHe: string;
   titleHe: string;
-  /** Needs a selected body. */
-  needsBody: boolean;
-  component: ComponentType<MechToolProps>;
-}
+} & (
+  | { needsBody: true; component: ComponentType<MechToolProps> }
+  /** Works from sketches chosen in a list, not from the selected body. */
+  | { needsBody: false; component: ComponentType<SketchToolProps> }
+);
 
 const TOOLS: ToolEntry[] = [
   { id: "hole", labelHe: "חור", titleHe: "אשף חורים: עובר, שקע, קונוס, תותב חום", needsBody: true, component: HoleTool },
   { id: "rib", labelHe: "צלע", titleHe: "צלע חיזוק", needsBody: true, component: RibTool },
   { id: "shell", labelHe: "קליפה", titleHe: "קליפה פתוחה: חלול עם פתח בפאה אחת", needsBody: true, component: ShellTool },
   { id: "chamfer", labelHe: "שיפוע קצה", titleHe: "שיפוע קצוות (Chamfer)", needsBody: true, component: ChamferTool },
+  { id: "sweep", labelHe: "לאורך מסלול", titleHe: "פרופיל לאורך מסלול (Sweep)", needsBody: false, component: SweepTool },
+  { id: "loft", labelHe: "מעבר בין פרופילים", titleHe: "מעבר בין פרופילים (Loft)", needsBody: false, component: LoftTool },
 ];
 
 /** Modifier kinds this panel lists as "design operations" of the layer. */
@@ -70,7 +74,6 @@ export function MechanicalDesignPanel({ parts, issues, jobs }: MechanicalDesignP
           : null;
   const busy = state.ui.busyCount > 0 || jobs.busy;
   const tool = TOOLS.find((entry) => entry.id === active) ?? null;
-  const ToolComponent = tool?.component ?? null;
 
   const close = () => {
     setActive(null);
@@ -101,13 +104,13 @@ export function MechanicalDesignPanel({ parts, issues, jobs }: MechanicalDesignP
           );
         })}
       </div>
-      {bodyReasonHe && (
+      {bodyReasonHe && (!tool || tool.needsBody) && (
         <p className="text-[11px] leading-snug text-slate-400" data-testid="editor-mech-hint">
           {bodyReasonHe}.
         </p>
       )}
 
-      {tool && ToolComponent && (!tool.needsBody || (layer && part && !bodyReasonHe)) && (
+      {tool && (!tool.needsBody || (layer && part && !bodyReasonHe)) && (
         <div className="rounded-md border border-slate-300 bg-white p-2.5" data-testid={`editor-${tool.id}-card`}>
           <div className="mb-2 flex items-center justify-between">
             <p className="text-sm font-bold text-slate-700">{tool.titleHe}</p>
@@ -120,16 +123,20 @@ export function MechanicalDesignPanel({ parts, issues, jobs }: MechanicalDesignP
               ביטול
             </button>
           </div>
-          <ToolComponent
-            // A different layer or tool starts from a clean form.
-            key={`${tool.id}:${layer?.id ?? "-"}`}
-            target={{ layer: layer as DesignLayer, part: part as BuiltPart }}
-            document={document}
-            dispatch={dispatch}
-            jobs={jobs}
-            pickArmed={state.ui.tool === "opPick"}
-            isDesktop={isDesktop}
-          />
+          {tool.needsBody ? (
+            <tool.component
+              // A different layer or tool starts from a clean form.
+              key={`${tool.id}:${layer?.id ?? "-"}`}
+              target={{ layer: layer as DesignLayer, part: part as BuiltPart }}
+              document={document}
+              dispatch={dispatch}
+              jobs={jobs}
+              pickArmed={state.ui.tool === "opPick"}
+              isDesktop={isDesktop}
+            />
+          ) : (
+            <tool.component key={tool.id} document={document} dispatch={dispatch} jobs={jobs} />
+          )}
         </div>
       )}
 
