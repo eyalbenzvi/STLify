@@ -4,6 +4,9 @@
 # onnxruntime-web runtime, copied from node_modules by scripts/copyOrtAssets.mjs
 /public/ort/
 
+# STEP converter (occt-import-js), copied from node_modules by scripts/copyOcctAssets.mjs
+/public/occt/
+
 # next.js
 /.next/
 /out/

@@ -16,7 +16,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { downloadBlob } from "@/lib/export/download";
-import { StlImportError } from "@/lib/import/stl";
 import { runMjfJob, MjfJobCancelled, type MjfJobHandle } from "@/lib/mjf/client";
 import { buildCost, buildQuantities } from "@/lib/mjf/cost";
 import { HE, pluralHe } from "@/lib/mjf/hebrew";
@@ -43,11 +42,12 @@ import { checkScaledBuild, isUnitScale, scaleBuild, type ScaleFactors } from "@/
 import { buildId, buildReportHtml, partColor } from "@/lib/nesting/report";
 import { editKey } from "@/lib/nesting/editSession";
 import type { BuildResult, NestPart, NestResult, Placement } from "@/lib/nesting/types";
-import { loadStlFile, normalizePartName, parseQuantityCsv } from "@/lib/parts/intake";
+import { importErrorTextHe, isPartFileName, loadPartFile, normalizePartName, PART_FILE_ACCEPT, parseQuantityCsv } from "@/lib/parts/intake";
 import { NEST_POOL_KEY, PREP_HANDOFF_KEY, PREP_RETURN_KEY, storeDelete, storeGet, storeSet } from "@/lib/parts/poolStore";
 import { MjfViewer, type ViewerInstances } from "./MjfViewer";
 import { NestPartsTable } from "./NestPartsTable";
 import { derive, newId, proxyOf, type PoolPart } from "./nestPool";
+import { StepImportPanel } from "./StepImportPanel";
 import {
   DropZone,
   JobProgress,
@@ -221,17 +221,17 @@ export function NestModule() {
   // --- Intake --------------------------------------------------------------
   const addFiles = useCallback(
     async (files: File[]) => {
-      const stl = files.filter((f) => /\.stl$/i.test(f.name));
+      const stl = files.filter((f) => isPartFileName(f.name));
       const csv = files.filter((f) => /\.csv$/i.test(f.name));
       const notes: Message[] = [];
       const skipped = files.length - stl.length - csv.length;
-      if (skipped > 0) notes.push({ tone: "warn", text: `${pluralHe(skipped, "קובץ אחד דולג", "קבצים דולגו")}: נתמכים כאן קובצי STL ורשימת כמויות ב-CSV.` });
+      if (skipped > 0) notes.push({ tone: "warn", text: `${pluralHe(skipped, "קובץ אחד דולג", "קבצים דולגו")}: נתמכים כאן קובצי STL ו-STEP ורשימת כמויות ב-CSV.` });
       const added: PoolPart[] = [];
       const duplicates: string[] = [];
       setLoading({ done: 0, total: stl.length });
       for (let i = 0; i < stl.length; i++) {
         try {
-          const loaded = await loadStlFile(stl[i]);
+          const loaded = await loadPartFile(stl[i]);
           // The same file dropped twice is a slip, not a second part.
           const same = (p: PoolPart): boolean =>
             normalizePartName(p.name) === normalizePartName(loaded.name) && p.rawMesh.indices.length === loaded.rawMesh.indices.length;
@@ -255,7 +255,7 @@ export function NestModule() {
         } catch (err) {
           notes.push({
             tone: "error",
-            text: `${stl[i].name}: ${err instanceof StlImportError ? err.message : "הקובץ לא נקרא. ודאו שזה קובץ STL תקין."}`,
+            text: importErrorTextHe(err, stl[i].name, true),
           });
         }
         setLoading({ done: i + 1, total: stl.length });
@@ -927,14 +927,15 @@ export function NestModule() {
     panel = (
       <div className="flex flex-col gap-3">
         <DropZone
-          titleHe={pool.length === 0 ? "גררו לכאן קובצי STL" : "＋ הוסף קבצים"}
+          titleHe={pool.length === 0 ? "גררו לכאן קובצי STL או STEP" : "＋ הוסף קבצים"}
           hintHe="אפשר לגרור הרבה קבצים יחד, לכל מקום במסך, ואפשר לצרף רשימת כמויות ב-CSV."
           multiple
-          accept=".stl,.csv,model/stl,text/csv"
+          accept={`${PART_FILE_ACCEPT},.csv,text/csv`}
           compact={pool.length > 0}
           onFiles={(f) => void addFiles(f)}
           testId="nest-file-input"
         />
+        <StepImportPanel screen="nest" onFiles={(f) => void addFiles(f)} />
         <label className="flex flex-col gap-1 text-sm">
           <span className="text-slate-600">מספר הזמנה או לקוח לקבצים הבאים (לא חובה)</span>
           <input
