@@ -22,11 +22,14 @@ test("shrink-wrap: proposal with deviation, what closed, explicit acceptance, an
   await page.getByTestId("prep-repair-open").first().click();
   await expect(page.getByTestId("prep-repair-diagnosis")).toContainText("חיתוכים עצמיים", { timeout: 60_000 });
 
-  // The first two stages cannot help, and say so; nothing was rebuilt.
+  // The standard repair cannot help, and says so; nothing was rebuilt.
   await page.getByTestId("prep-repair-run-basic").click();
   await expect(page.getByTestId("prep-repair-state-2")).toHaveText("לא הספיק", { timeout: 120_000 });
-  await page.getByTestId("prep-repair-run-holes").click();
-  await expect(page.getByTestId("prep-repair-state-3")).toHaveText("לא הספיק", { timeout: 120_000 });
+  // The mesh is shut: there is no hole to close, so that stage is skipped
+  // (not run for show) and the wizard goes straight on to the wrap.
+  await expect(page.getByTestId("prep-repair-state-3")).toHaveText("דולג");
+  await expect(page.getByTestId("prep-repair-run-holes")).toHaveCount(0);
+  await expect(page.getByTestId("prep-repair-no-holes")).toBeVisible();
   await page.getByTestId("prep-repair-to-wrap").click();
   await expect(page.getByTestId("prep-wrap")).toContainText("שינוי בגאומטריה של הלקוח");
 
@@ -77,8 +80,11 @@ test("shrink-wrap on a real self-intersecting part: proposed within one voxel, w
   await expect(page.getByTestId("prep-repair-diagnosis")).toBeVisible({ timeout: 60_000 });
   await page.getByTestId("prep-repair-run-basic").click();
   await expect(page.getByTestId("prep-repair-state-2")).toHaveText("לא הספיק", { timeout: 120_000 });
-  await page.getByTestId("prep-repair-run-holes").click();
-  await expect(page.getByTestId("prep-repair-state-3")).toHaveText("לא הספיק", { timeout: 120_000 });
+  // The mesh is shut: there is no hole to close, so that stage is skipped
+  // (not run for show) and the wizard goes straight on to the wrap.
+  await expect(page.getByTestId("prep-repair-state-3")).toHaveText("דולג");
+  await expect(page.getByTestId("prep-repair-run-holes")).toHaveCount(0);
+  await expect(page.getByTestId("prep-repair-no-holes")).toBeVisible();
   await page.getByTestId("prep-repair-to-wrap").click();
   await page.getByTestId("prep-wrap-voxel").fill("0.3");
   await page.getByTestId("prep-wrap-voxel").blur();

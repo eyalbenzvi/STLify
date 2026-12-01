@@ -64,13 +64,15 @@ export function diagnoseForRepair(mesh: MeshData, kernel: GeometryKernel | null)
   return {
     triangles,
     openEdges: topo.boundaryEdgeCount,
-    holes: topo.boundaryLoops.length,
+    // Without an open edge there is no hole, whatever the loop tracer makes
+    // of faces that are wound against each other.
+    holes: topo.boundaryEdgeCount === 0 ? 0 : topo.boundaryLoops.length,
     nonManifoldEdges: topo.nonManifoldEdgeCount,
     flippedEdges: topo.inconsistentEdgeCount,
     selfIntersections,
     bodies: Math.max(1, shellsOf(mesh).bodies.length),
     volumeMm3: Math.abs(signedMeshVolume(mesh)),
-    holeList: topo.boundaryLoops.slice(0, 20).map((l) => ({ perimeterMm: l.perimeterMm, center: l.center })),
+    holeList: topo.boundaryEdgeCount === 0 ? [] : topo.boundaryLoops.slice(0, 20).map((l) => ({ perimeterMm: l.perimeterMm, center: l.center })),
     kernelAccepts,
     sound: structural && selfIntersections === 0 && (kernel ? kernelAccepts : true),
   };
@@ -133,8 +135,14 @@ export function closeHoles(input: MeshData): CloseHolesResult {
   const before = analyzeTopology(input);
   if (before.boundaryLoops.length === 0) return { mesh: input, notesHe: ["אין חורים לסגור"], changed: false, filled: 0, remaining: [] };
   const result = fillHoles(input, { maxPerimeterMm: 0 });
+  // Two holes that touch at one point get patches that share a chord: four
+  // faces on one edge, a fin of no thickness. The indices do not show it
+  // (the touching point is two vertices), the positions do — and so does
+  // every program that reads the exported file. Those patches are taken out
+  // again; their holes stay open for the next stage.
+  const pruned = dropFinPatches(result.mesh, input.indices.length / 3);
   // A patch can cross another face; re-orient so patches agree with the shell.
-  const candidate = orientConsistently(result.mesh).mesh;
+  const candidate = orientConsistently(pruned.mesh).mesh;
   const after = analyzeTopology(candidate);
   if (after.nonManifoldEdgeCount > before.nonManifoldEdgeCount) {
     return {
@@ -145,11 +153,82 @@ export function closeHoles(input: MeshData): CloseHolesResult {
       remaining: before.boundaryLoops.slice(0, 20).map((l) => ({ perimeterMm: l.perimeterMm, center: l.center })),
     };
   }
+  // A flat patch over a large opening, or over one with features inside it,
+  // cuts through the part. That is not a repair: the next stage would wrap
+  // the patched shape and measure its deviation from the patch, not from the
+  // customer's file.
+  if (candidate.indices.length / 3 <= 400_000) {
+    const crossed = findSelfIntersections(candidate, 200).pairCount - findSelfIntersections(input, 200).pairCount;
+    if (crossed > 0) {
+      return {
+        mesh: input,
+        notesHe: [`החורים לא נסגרו: הטלאים חוצים פאות אחרות של החלק (${crossed >= 200 ? "200 ומעלה" : crossed} חיתוכים עצמיים חדשים). פתח גדול, או פתח שיש בתוכו פרטים, אי אפשר לסגור בטלאי שטוח בלי לשנות את הצורה`],
+        changed: false,
+        filled: 0,
+        remaining: before.boundaryLoops.slice(0, 20).map((l) => ({ perimeterMm: l.perimeterMm, center: l.center })),
+      };
+    }
+  }
   const remaining = after.boundaryLoops.slice(0, 20).map((l) => ({ perimeterMm: l.perimeterMm, center: l.center }));
+  const left = after.boundaryLoops.length;
   const filled = before.boundaryLoops.length - after.boundaryLoops.length;
-  const notesHe = [`נסגרו ${Math.max(0, filled)} מתוך ${before.boundaryLoops.length} חורים (${result.trianglesAdded} משולשים חדשים)`];
+  const notesHe = [`נסגרו ${Math.max(0, filled)} מתוך ${before.boundaryLoops.length} חורים (${result.trianglesAdded - pruned.removed} משולשים חדשים)`];
+  if (pruned.removed > 0) notesHe.push("חורים שנוגעים זה בזה בנקודה אחת לא נסגרו: הטלאים שלהם יוצרים דופן כפולה בלי עובי");
   if (remaining.length > 0) {
-    notesHe.push(`${remaining.length === 1 ? "נשאר חור אחד" : `נשארו ${remaining.length} חורים`}; הגדול בהיקף ${remaining[0].perimeterMm.toFixed(1)} מ״מ`);
+    notesHe.push(`${left === 1 ? "נשאר חור אחד" : `נשארו ${left} חורים`}; הגדול בהיקף ${remaining[0].perimeterMm.toFixed(1)} מ״מ`);
   }
   return { mesh: filled > 0 ? candidate : input, notesHe, changed: filled > 0, filled: Math.max(0, filled), remaining };
+}
+
+/**
+ * Remove the patches (triangles from `firstPatch` on) that put more than two
+ * faces on one edge when vertices are compared by POSITION. Whole patches go:
+ * every patch triangle connected to an offending one.
+ */
+function dropFinPatches(mesh: MeshData, firstPatch: number): { mesh: MeshData; removed: number } {
+  const total = mesh.indices.length / 3;
+  if (firstPatch >= total) return { mesh, removed: 0 };
+  const p = mesh.positions;
+  const ids = new Map<string, number>();
+  const at = new Uint32Array(p.length / 3);
+  for (let v = 0; v < at.length; v++) {
+    const k = `${Math.round(p[v * 3] * 1e5)},${Math.round(p[v * 3 + 1] * 1e5)},${Math.round(p[v * 3 + 2] * 1e5)}`;
+    let id = ids.get(k);
+    if (id === undefined) ids.set(k, (id = ids.size));
+    at[v] = id;
+  }
+  const edges = new Map<number, number[]>();
+  const edgeKey = (a: number, b: number): number => (a < b ? a * ids.size + b : b * ids.size + a);
+  for (let t = 0; t < total; t++) {
+    for (let e = 0; e < 3; e++) {
+      const k = edgeKey(at[mesh.indices[t * 3 + e]], at[mesh.indices[t * 3 + ((e + 1) % 3)]]);
+      const list = edges.get(k);
+      if (list) list.push(t);
+      else edges.set(k, [t]);
+    }
+  }
+  // Patch triangles joined edge to edge are one patch.
+  const parent = new Int32Array(total - firstPatch).map((_, i) => i);
+  const find = (i: number): number => {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  const bad: number[] = [];
+  for (const faces of edges.values()) {
+    const patch = faces.filter((t) => t >= firstPatch);
+    for (let i = 1; i < patch.length; i++) parent[find(patch[i] - firstPatch)] = find(patch[0] - firstPatch);
+    if (faces.length > 2) bad.push(...patch);
+  }
+  if (bad.length === 0) return { mesh, removed: 0 };
+  const doomed = new Set(bad.map((t) => find(t - firstPatch)));
+  const kept: number[] = [];
+  let removed = 0;
+  for (let t = 0; t < total; t++) {
+    if (t >= firstPatch && doomed.has(find(t - firstPatch))) {
+      removed++;
+      continue;
+    }
+    kept.push(mesh.indices[t * 3], mesh.indices[t * 3 + 1], mesh.indices[t * 3 + 2]);
+  }
+  return { mesh: removeUnusedVertices({ positions: mesh.positions, indices: new Uint32Array(kept) }).mesh, removed };
 }

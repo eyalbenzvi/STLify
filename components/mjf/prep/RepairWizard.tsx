@@ -150,7 +150,7 @@ export function RepairWizard(props: RepairWizardProps) {
     onPreview({
       mesh: r.mesh,
       triangleColors: deviationColors(r.deviationMm, r.voxelMm),
-      legendHe: `מפת סטייה מהמקור · אפור: מתחת ל-0.05 מ״מ · צהוב עד אדום: עד ${r.voxelMm.toFixed(2)} מ״מ (ווקסל אחד) ומעלה`,
+      legendHe: `מפת סטייה (מה נוסף: מרחק המעטפת מהמקור) · אפור: מתחת ל-0.05 מ״מ · צהוב עד אדום: עד ${r.voxelMm.toFixed(2)} מ״מ (ווקסל אחד) ומעלה`,
       extra: which === "both" ? <MeshOutline mesh={p.base} /> : undefined,
     });
   };
@@ -166,7 +166,7 @@ export function RepairWizard(props: RepairWizardProps) {
       await onCommit(
         stage === "standard" ? "תיקון רשת רגיל" : "סגירת חורים ברשת",
         r.mesh,
-        r.diagnosis.sound ? "החלק סגור ומוכן. אין צורך בשלבים הבאים." : `${r.notesHe.join(". ")}.`,
+        r.diagnosis.sound ? "הרשת סגורה ותקינה. אין צורך בשלבים הבאים של האשף; בדיקת החלק רצה מחדש." : `${r.notesHe.join(". ")}.`,
         // Closing a hole invents a patch of surface the customer did not draw.
         stage === "holes" ? `סגירת חורים ברשת (${r.notesHe[0]})` : undefined
       );
@@ -196,20 +196,26 @@ export function RepairWizard(props: RepairWizardProps) {
     const r = proposal.result;
     const wrap = r.mesh as MeshData;
     const dv = r.volumeAfterMm3 - r.volumeBeforeMm3;
-    const summary = `סטייה מרבית מהמקור ${r.originalToWrapMm.toFixed(2)} מ״מ, מהמעטפת אל המקור ${r.wrapToOriginalMm.toFixed(2)} מ״מ, שינוי נפח ${(dv / 1000).toFixed(2)} סמ״ק, ${r.closed.length} פרטים נסגרו`;
+    const summary = `אבד מהמקור עד ${r.originalToWrapMm.toFixed(2)} מ״מ, נוסף עליו עד ${r.wrapToOriginalMm.toFixed(2)} מ״מ, שינוי נפח ${(dv / 1000).toFixed(2)} סמ״ק, ${r.closed.length} פרטים נסגרו, ווקסל ${r.voxelMm.toFixed(2)} מ״מ`;
     onPreview(null);
     setProposal(null);
-    await onCommit(`עטיפה מחדש (ווקסל ${r.voxelMm.toFixed(2)} מ״מ)`, wrap, `החלק הוחלף במעטפת. ${summary}.`, `עטיפה מחדש: ${summary}`);
+    // Diagnosed BEFORE the part is replaced: the note about the replacement
+    // is then the last word on screen, not wiped by the diagnosis job.
     const d = await onDiagnose(wrap);
+    await onCommit(`עטיפה מחדש (ווקסל ${r.voxelMm.toFixed(2)} מ״מ)`, wrap, `החלק הוחלף במעטפת. ${summary}.`, `עטיפה מחדש: ${summary}`);
     if (d) setWrapped(d);
   };
 
   const basicState: StageState = running === "basic" ? "running" : basic ? (basic.diagnosis.sound ? "ok" : "partial") : initial?.sound ? "skipped" : "waiting";
+  // Nothing to close: the mesh is shut and what is wrong with it is something
+  // else (it cuts through itself). The stage is skipped, not run for show.
+  const noHoles = !!basic && !basic.diagnosis.sound && basic.diagnosis.holes === 0;
+  const beforeWrap = holes?.diagnosis ?? (noHoles ? basic?.diagnosis : undefined);
   const holesState: StageState =
-    running === "holes" ? "running" : holes ? (holes.diagnosis.sound ? "ok" : "partial") : (basic?.diagnosis.sound ?? initial?.sound) ? "skipped" : "waiting";
+    running === "holes" ? "running" : holes ? (holes.diagnosis.sound ? "ok" : "partial") : (basic?.diagnosis.sound ?? initial?.sound) || noHoles ? "skipped" : "waiting";
   const wrapState: StageState =
     running === "wrap" ? "running" : wrapped ? (wrapped.sound ? "ok" : "partial") : proposal?.result.refusedHe ? "partial" : sound ? "skipped" : "waiting";
-  const active = !initial ? 1 : sound ? 0 : !basic ? 2 : !holes ? 3 : 4;
+  const active = !initial ? 1 : sound ? 0 : !basic ? 2 : !holes && !noHoles ? 3 : 4;
 
   const stage = (index: number, titleHe: string, state: StageState, body: ReactNode) => (
     <li className="rounded-md border border-slate-200 p-3" aria-current={active === index ? "step" : undefined} data-testid={`prep-repair-stage-${index}`}>
@@ -233,7 +239,7 @@ export function RepairWizard(props: RepairWizardProps) {
       {status}
       {sound && (
         <Notice tone="ok" testId="prep-repair-sound">
-          החלק סגור ומוכן. אין צורך בשלבים הבאים.
+          הרשת סגורה ותקינה. אין צורך בשלבים הבאים. שאר הממצאים (דפנות, אבקה כלואה) נבדקים מחדש בשלב ״בדיקה״.
         </Notice>
       )}
       <ol className="flex flex-col gap-2">
@@ -284,7 +290,8 @@ export function RepairWizard(props: RepairWizardProps) {
                 ))}
               </>
             )}
-            {basic && !basic.diagnosis.sound && !holes && (
+            {noHoles && <p className="mt-1 text-sm text-slate-600" data-testid="prep-repair-no-holes">ברשת אין חורים לסגור. מה שנשאר (חיתוכים עצמיים) נפתר רק בעטיפה מחדש.</p>}
+            {basic && !basic.diagnosis.sound && !holes && !noHoles && (
               <div className="mt-2">
                 <PrimaryButton onClick={() => void runStage("holes")} disabled={busy} testId="prep-repair-run-holes">
                   המשך: סגור חורים
@@ -298,7 +305,7 @@ export function RepairWizard(props: RepairWizardProps) {
           "עטיפה מחדש (ShrinkWrap)",
           wrapState,
           <>
-            {holes && !holes.diagnosis.sound && !wrapOpen && !wrapped && (
+            {beforeWrap && !beforeWrap.sound && !wrapOpen && !wrapped && (
               <div className="mt-2">
                 <SecondaryButton onClick={() => setWrapOpen(true)} disabled={busy} testId="prep-repair-to-wrap">
                   המשך: עטיפה מחדש
@@ -323,7 +330,7 @@ export function RepairWizard(props: RepairWizardProps) {
                 />
                 {floorMm > SHRINK_WRAP_DEFAULTS.voxelMm && (
                   <Notice tone="warn" testId="prep-wrap-voxel-warning">
-                    החלק גדול: הווקסל הקטן ביותר האפשרי הוא {floorMm.toFixed(2)} מ״מ. פרטים קטנים מ-{floorMm.toFixed(2)} מ״מ ייעלמו.
+                    החלק גדול: הווקסל הקטן ביותר האפשרי הוא {floorMm.toFixed(2)} מ״מ, ולא {SHRINK_WRAP_DEFAULTS.voxelMm} מ״מ. דפנות ופרטים דקים מ-{floorMm.toFixed(2)} מ״מ ייעלמו, ופתחים וחריצים צרים מ-{(floorMm * 2 * SHRINK_WRAP_DEFAULTS.closingRadiusVoxels).toFixed(2)} מ״מ ייסגרו.
                   </Notice>
                 )}
                 {(!proposal || stale) && (
@@ -344,11 +351,17 @@ export function RepairWizard(props: RepairWizardProps) {
                     <table className="w-full border-collapse text-sm">
                       <tbody>
                         <tr>
-                          <td className="border border-slate-200 px-2 py-1">סטייה מרבית, מהמקור אל המעטפת</td>
+                          <td className="border border-slate-200 px-2 py-1">
+                            מה אבד: המרחק הגדול ביותר מנקודה על המקור אל המעטפת
+                            <span className="block text-xs text-slate-500">נקודה שהמעטפת מכסה (דופן של חור שנסגר) נספרת כאפס. מעל ווקסל אחד ההצעה נדחית.</span>
+                          </td>
                           <td className="border border-slate-200 px-2 py-1 font-bold" dir="ltr" data-testid="prep-wrap-dev-out">{r.originalToWrapMm.toFixed(2)} mm</td>
                         </tr>
                         <tr>
-                          <td className="border border-slate-200 px-2 py-1">סטייה מרבית, מהמעטפת אל המקור</td>
+                          <td className="border border-slate-200 px-2 py-1">
+                            מה נוסף: המרחק הגדול ביותר מנקודה על המעטפת אל המקור
+                            <span className="block text-xs text-slate-500">גדול במקום שבו נסגר חור, חריץ או חלל; זה המספר שמפת הצבעים מציגה.</span>
+                          </td>
                           <td className="border border-slate-200 px-2 py-1 font-bold" dir="ltr" data-testid="prep-wrap-dev-in">{r.wrapToOriginalMm.toFixed(2)} mm</td>
                         </tr>
                         <tr>
@@ -418,7 +431,7 @@ export function RepairWizard(props: RepairWizardProps) {
                 )}
               </div>
             )}
-            {wrapped && holes && <DiagnosisTable before={holes.diagnosis} after={wrapped} testId="prep-repair-wrap-result" />}
+            {wrapped && beforeWrap && <DiagnosisTable before={beforeWrap} after={wrapped} testId="prep-repair-wrap-result" />}
           </>
         )}
       </ol>
