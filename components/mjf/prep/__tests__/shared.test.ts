@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { customerChangeRecordHe } from "../shared";
+import { customerChangeRecordHe, newBlockersHe } from "../shared";
 
 describe("the record of customer-geometry changes that travels to nesting (G1b)", () => {
   it("is absent when nothing was changed", () => {
@@ -18,5 +18,21 @@ describe("the record of customer-geometry changes that travels to nesting (G1b)"
       expect(line).toContain("לא נרשם אישור");
       expect(line).not.toContain("אושר ע״י");
     }
+  });
+});
+
+describe("what an operation made worse", () => {
+  const f = (id: string, severity: "error" | "warn" | "info", titleHe = id) => ({ id, severity, titleHe });
+  it("is silent when nothing new blocks printing", () => {
+    expect(newBlockersHe({ findings: [f("thinWall", "warn")] }, { findings: [f("thinWall", "warn"), f("narrowGap", "warn")] })).toBeNull();
+    expect(newBlockersHe({ findings: [f("meshOpen", "error")] }, { findings: [f("meshOpen", "error")] })).toBeNull();
+    expect(newBlockersHe(null, { findings: [f("meshOpen", "error")] })).toBeNull();
+  });
+  it("names a finding that became blocking, but not the one the operation itself explains", () => {
+    const after = { findings: [f("trappedPowder", "error", "אבקה כלואה"), f("thinWall", "error", "דפנות דקות מדי")] };
+    const line = newBlockersHe({ findings: [f("thinWall", "warn", "דפנות דקות")] }, after, ["trappedPowder"]);
+    expect(line).toContain("״דפנות דקות מדי״");
+    expect(line).not.toContain("אבקה כלואה");
+    expect(newBlockersHe({ findings: [] }, after)).toContain("נוספו בעיות");
   });
 });

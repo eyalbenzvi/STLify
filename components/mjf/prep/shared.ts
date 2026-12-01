@@ -142,3 +142,21 @@ export function customerChangeRecordHe(changes: string[], approval: GeometryAppr
   const signed = !!approval && approval.initials.trim().length >= 2 && approval.reference.trim().length >= 2;
   return `שונה: ${changes.join("; ")}. ${signed && approval ? `אושר ע״י ${approval.initials.trim()}, אסמכתה ${approval.reference.trim()}` : "לא נרשם אישור מול הלקוח"}`;
 }
+
+/**
+ * What an operation made worse, as one sentence: findings that block
+ * printing now and did not before. `expected` are the ones the operation's
+ * own note already speaks about (hollowing seals powder in until drained).
+ */
+export function newBlockersHe(
+  before: { findings: { id: string; severity: Finding["severity"]; titleHe: string }[] } | null,
+  after: { findings: { id: string; severity: Finding["severity"]; titleHe: string }[] } | null,
+  expected: string[] = []
+): string | null {
+  if (!before || !after) return null;
+  const had = new Set(before.findings.filter((f) => f.severity === "error").map((f) => f.id));
+  const added = after.findings.filter((f) => f.severity === "error" && !had.has(f.id) && !expected.includes(f.id));
+  if (added.length === 0) return null;
+  const names = added.map((f) => `״${f.titleHe}״`).join(", ");
+  return `שימו לב: אחרי הפעולה ${added.length === 1 ? "נוספה בעיה שחוסמת הדפסה" : "נוספו בעיות שחוסמות הדפסה"}: ${names}. בדקו ${added.length === 1 ? "אותה" : "אותן"} בשלב ״בדיקה״, או בטלו את הפעולה האחרונה.`;
+}

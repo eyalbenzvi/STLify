@@ -76,6 +76,7 @@ import { StrengthPanel } from "./prep/StrengthPanel";
 import { TextureCard } from "./prep/TextureCard";
 import {
   customerChangeRecordHe,
+  newBlockersHe,
   g1,
   grams,
   machine,
@@ -123,6 +124,8 @@ export function PrepModule() {
   const [mesh, setMesh] = useState<MeshData | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [report, setReport] = useState<PartReport | null>(null);
+  /** The report on screen, for comparing a result with what it replaced. */
+  const reportRef = useRef<PartReport | null>(null);
   const [job, setJob] = useState<{ fraction: number; labelHe: string } | null>(null);
   const [message, setMessage] = useState<Message | null>(null);
   const [overlay, setOverlay] = useState<Overlay>("none");
@@ -266,7 +269,10 @@ export function PrepModule() {
       const r = await run("בודק את החלק", (o) =>
         runMjfJob("check", { mesh: target, machineId: machine.id, materialId: material_, rules: designRulesFor(material_, ruleEditsRef.current[material_]) }, o)
       );
-      if (r) setReport(r);
+      if (r) {
+        setReport(r);
+        reportRef.current = r;
+      }
       setFocus(null);
       return r;
     },
@@ -450,8 +456,9 @@ export function PrepModule() {
       labelHe: string,
       next: MeshData,
       note?: (report: PartReport | null) => Message,
-      options: { replaceLast?: boolean; keepDrain?: boolean; reframe?: boolean; customerChangeHe?: string; customerChangeBlocks?: boolean } = {}
+      options: { replaceLast?: boolean; keepDrain?: boolean; reframe?: boolean; customerChangeHe?: string; customerChangeBlocks?: boolean; expects?: string[] } = {}
     ) => {
+      const before = reportRef.current;
       setMesh(next);
       setPreview(null);
       // A new shape is a new thing to approve, and a label field reserved on
@@ -468,7 +475,14 @@ export function PrepModule() {
       setHistory((h) => (options.replaceLast ? [...h.slice(0, -1), entry] : [...h, entry]));
       // The note is written AFTER the re-check, so it can only claim what
       // the new geometry actually shows.
-      if (note) setMessage(note(r));
+      if (note) {
+        const said = note(r);
+        // An operation may succeed at what it was asked and still leave the
+        // part worse somewhere else (a lattice strand below the minimum
+        // wall, a hole that opened the mesh). The note must not hide that.
+        const worse = newBlockersHe(before, r, options.expects);
+        setMessage(worse ? { ...said, tone: said.tone === "error" ? "error" : "warn", text: `${said.text} ${worse}` } : said);
+      }
     },
     [runCheck, materialId, resetDrain, clearStrength]
   );
@@ -508,7 +522,7 @@ export function PrepModule() {
           extra,
         action: trapped ? "drain" : undefined,
       };
-    }, { customerChangeHe: `${mode === "lattice" ? "שריג פנימי" : "ריקון"}, דופן ${shellMm} מ״מ: נחסכו ${saved}% מהחומר` });
+    }, { customerChangeHe: `${mode === "lattice" ? "שריג פנימי" : "ריקון"}, דופן ${shellMm} מ״מ: נחסכו ${saved}% מהחומר`, expects: ["trappedPowder"] });
   };
 
   const solveTarget = async (): Promise<void> => {
@@ -555,7 +569,7 @@ export function PrepModule() {
     setMessage(
       auto === 0
         ? { tone: "info", text: "לא נמצא חלל שהאבקה כלואה בו. אם בכל זאת דרוש חור, הוסיפו אותו בלחיצה על החלק." }
-        : { tone: "info", text: `${HE.holes(auto)} מסומנים באדום על החלק. אפשר לשנות קוטר, להסיר חור או להוסיף חור בלחיצה, ואז לקדוח.` }
+        : { tone: "info", text: `${auto === 1 ? "חור אחד מסומן" : `${auto} חורים מסומנים`} באדום על החלק. אפשר לשנות קוטר, להסיר חור או להוסיף חור בלחיצה, ואז לקדוח.` }
     );
   };
 
@@ -598,7 +612,7 @@ export function PrepModule() {
         tone: r.warningsHe.length ? "warn" : "ok",
         text: r.warningsHe.length
           ? r.warningsHe.join(" ")
-          : `${HE.holes(r.holes.length)} קדוחים בחלק, ולא נשאר חלל סגור. אפשר עדיין לשנות או להסיר כל חור.`,
+          : `${r.holes.length === 1 ? "חור אחד קדוח" : `${r.holes.length} חורים קדוחים`} בחלק, ולא נשאר חלל סגור. אפשר עדיין לשנות או להסיר כל חור.`,
       }),
       { replaceLast: wasDrilled, keepDrain: true, customerChangeHe: `${r.holes.length} חורי ניקוז נקדחו בחלק` }
     );
