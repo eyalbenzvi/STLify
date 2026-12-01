@@ -5,7 +5,7 @@
 
 import { expect, test, type Page } from "@playwright/test";
 import { readDimensions, waitForModelChange, watchForErrors } from "./helpers";
-import { clickSketch, dimension, drawPlateWithHole, openNewSketch } from "./editorSketch.spec";
+import { clickSketch, drawPlateWithHole, openNewSketch } from "./editorSketchHelpers";
 
 /** Sketch a 40 × 20 plate with a hole and extrude it 10 mm. */
 async function buildPlate(page: Page): Promise<string> {
