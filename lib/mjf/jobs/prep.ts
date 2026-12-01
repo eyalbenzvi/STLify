@@ -46,6 +46,7 @@ import { getMjfMachine, getMjfMaterial, type MjfDesignRules } from "../profiles"
 import { closeHoles, diagnoseForRepair, standardRepair, type RepairDiagnosis } from "../repairWizard";
 import { thickenWalls, widenGaps, type ReshapeResult } from "../reshape";
 import { shrinkWrap, type ShrinkWrapResult } from "../shrinkWrap";
+import { textureFace, type TextureResult, type TextureSettings } from "../texture";
 import { enlargeHoles, exactOverlapMm3, unionBodies, type RuleFixResult } from "../ruleFixes";
 import { MjfJobCancelled, type MjfJobHandlers } from "./context";
 
@@ -71,6 +72,11 @@ export interface PrepJobMap {
   };
   /** F-03: a PROPOSAL for a new surface around the mesh. Never applied here. */
   shrinkWrap: { input: { mesh: MeshData; voxelMm: number }; output: ShrinkWrapResult };
+  /** F-14: a pattern raised from or sunk into one flat face, as a proposal. */
+  texturePreview: {
+    input: { mesh: MeshData; face: { origin: [number, number, number]; normal: [number, number, number] }; settings: TextureSettings; minWallMm: number };
+    output: TextureResult;
+  };
   /** F-12: where to cut so both halves fit the chamber. */
   cutSuggest: { input: { mesh: MeshData; chamberMm: { x: number; y: number; z: number } }; output: ReturnType<typeof suggestCut> };
   /** F-12: the two halves with their connectors, as a proposal. */
@@ -173,6 +179,11 @@ export const prepHandlers: MjfJobHandlers<PrepJobMap> = {
         if (ctx.isCancelled()) throw new MjfJobCancelled();
       },
     });
+  },
+
+  async texturePreview(input, ctx) {
+    ctx.onProgress(0.3, "בונה את הדוגמה");
+    return textureFace(input.mesh, new MeshBvh(input.mesh), input.face, input.settings, input.minWallMm);
   },
 
   async cutSuggest(input, ctx) {

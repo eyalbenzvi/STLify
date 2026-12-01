@@ -73,6 +73,7 @@ import { overlayColors } from "./prep/overlayColors";
 import { RepairWizard } from "./prep/RepairWizard";
 import { RulesEditor } from "./prep/RulesEditor";
 import { StrengthPanel } from "./prep/StrengthPanel";
+import { TextureCard } from "./prep/TextureCard";
 import {
   g1,
   grams,
@@ -143,7 +144,7 @@ export function PrepModule() {
   const [labelField, setLabelField] = useState<LabelPlacement | null>(null);
   /** A card waiting for one click on the part. */
   const [cutOpen, setCutOpen] = useState(false);
-  const [pickRequest, setPickRequest] = useState<{ handler: (point: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }) => void } | null>(null);
+  const [pickRequest, setPickRequest] = useState<{ owner?: string; handler: (point: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }) => void } | null>(null);
   /** Where the camera was last sent (a finding's occurrence). */
   const [focus, setFocus] = useState<{ point: { x: number; y: number; z: number }; key: number } | null>(null);
 
@@ -1251,8 +1252,8 @@ export function PrepModule() {
           banned={labelBans}
           onBannedChange={setLabelBans}
           field={labelField}
-          picking={pickRequest !== null}
-          onRequestPick={(handler) => setPickRequest(handler ? { handler } : null)}
+          picking={pickRequest?.owner === "label"}
+          onRequestPick={(handler) => setPickRequest(handler ? { owner: "label", handler } : null)}
           onPreview={setPreview}
           onSuggest={async (chars, style) => (mesh ? run("מחפש פאות מתאימות", (o) => runMjfJob("labelFaces", { mesh, chars, style, banned: labelBans }, o)) : null)}
           onBuild={async (face, chars, style, text) =>
@@ -1264,6 +1265,17 @@ export function PrepModule() {
             setPreview(null);
             setMessage(placement ? { tone: "ok", text: `נוסף אזור תווית ל-${placement.chars} תווים. המזהה ייכתב לכל עותק בשלב הייצוא של הקינון.` } : { tone: "info", text: "אזור התווית הוסר." });
           }}
+        />
+
+        <TextureCard
+          desktop={desktop}
+          busy={busy}
+          hasMesh={!!mesh}
+          picking={pickRequest?.owner === "texture"}
+          onRequestPick={(handler) => setPickRequest(handler ? { owner: "texture", handler } : null)}
+          onPreview={setPreview}
+          onBuild={async (face, settings) => (mesh ? run("בונה את הדוגמה", (o) => runMjfJob("texturePreview", { mesh, face, settings, minWallMm: rules.minWallErrorMm }, o)) : null)}
+          onApply={(next, labelHe, noteHe) => commit(labelHe, next, () => ({ tone: "ok", text: noteHe }), { customerChangeHe: noteHe })}
         />
 
         {history.length > 0 && (

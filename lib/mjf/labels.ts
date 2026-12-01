@@ -223,7 +223,7 @@ const to2d = (f: Frame, x: number, y: number, z: number): [number, number] => {
   return [dx * f.u[0] + dy * f.u[1] + dz * f.u[2], dx * f.v[0] + dy * f.v[1] + dz * f.v[2]];
 };
 
-function pointInPolygon(pt: [number, number], loop: [number, number][]): boolean {
+export function pointInPolygon(pt: [number, number], loop: [number, number][]): boolean {
   let inside = false;
   for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
     const a = loop[i], b = loop[j];
@@ -232,7 +232,7 @@ function pointInPolygon(pt: [number, number], loop: [number, number][]): boolean
   return inside;
 }
 
-function distanceToLoop(pt: [number, number], loop: [number, number][]): number {
+export function distanceToLoop(pt: [number, number], loop: [number, number][]): number {
   let best = Infinity;
   for (let i = 0; i < loop.length; i++) {
     const a = loop[i], b = loop[(i + 1) % loop.length];
@@ -292,7 +292,7 @@ export interface LabelField {
  * the mesh. Throws a LabelError when there is no such face or the label's
  * rectangle does not lie inside it.
  */
-export function prepareLabelField(mesh: MeshData, placement: LabelPlacement, known?: { adj: MeshAdjacency; planes: PlanarRegions }): LabelField {
+export function prepareLabelField(mesh: MeshData, placement: LabelPlacement, known?: { adj: MeshAdjacency; planes: PlanarRegions }, options: { skipFit?: boolean } = {}): LabelField {
   const adj = known?.adj ?? buildAdjacency(mesh);
   const planes = known?.planes ?? planarRegions(mesh, adj);
   const f = frameOf(placement);
@@ -321,7 +321,7 @@ export function prepareLabelField(mesh: MeshData, placement: LabelPlacement, kno
   const hw = size.widthMm / 2, hh = size.heightMm / 2;
   const margin = LABEL_DEFAULTS.marginMm;
   // Corners and edge points of the rectangle (with its margin) must be on the face.
-  for (let i = 0; i <= 8; i++) {
+  for (let i = 0; i <= 8 && !options.skipFit; i++) {
     for (const pt of [[-hw + (2 * hw * i) / 8, -hh], [-hw + (2 * hw * i) / 8, hh], [-hw, -hh + (2 * hh * i) / 8], [hw, -hh + (2 * hh * i) / 8]] as [number, number][]) {
       const ok = pointInPolygon(pt, outer.pts) && !holes.some((h) => pointInPolygon(pt, h.pts)) && Math.min(distanceToLoop(pt, outer.pts), ...holes.map((h) => distanceToLoop(pt, h.pts))) >= margin - 1e-6;
       if (!ok) throw new LabelError(`התווית (${size.widthMm.toFixed(1)}×${size.heightMm.toFixed(1)} מ״מ ועוד שוליים של ${margin} מ״מ) אינה נכנסת בפאה במקום הזה.`);
@@ -344,7 +344,6 @@ export function prepareLabelField(mesh: MeshData, placement: LabelPlacement, kno
 export function applyPreparedLabel(field: LabelField, text: string): MeshData {
   const { placement } = field;
   const chars = normalizeLabelText(text, placement.chars);
-  const f = frameOf(placement);
   const metrics = labelMetrics(placement.style);
   const lift = placement.style.mode === "deboss" ? -placement.style.depthMm : placement.style.depthMm;
 
@@ -364,6 +363,20 @@ export function applyPreparedLabel(field: LabelField, text: string): MeshData {
     x += metrics.cellMm;
   }
 
+  return reliefOnField(field, outers, counters, lift);
+}
+
+/**
+ * Raise or sink closed outlines on a prepared flat face, without a boolean:
+ * the face is re-triangulated around the outlines, and each outline gets its
+ * walls and its far face. `outers` are counter-clockwise loops in the
+ * field's 2D frame, `counters` clockwise loops inside them; `liftMm` is
+ * positive for raised and negative for sunk. Outlines must lie inside the
+ * face and must not touch each other. Shared by labels and textures.
+ */
+export function reliefOnField(field: LabelField, outers: [number, number][][], counters: [number, number][][], liftMm: number): MeshData {
+  const f = frameOf(field.placement);
+  const lift = liftMm;
   const positions: number[] = Array.from(field.positions);
   const indices: number[] = [];
   const addRing = (loop: [number, number][], h: number): number[] =>
