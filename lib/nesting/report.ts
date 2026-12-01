@@ -10,7 +10,7 @@
 
 import { buildCost, buildQuantities, partShare } from "@/lib/mjf/cost";
 import type { MjfCostRates, MjfMachineProfile, MjfMaterialProfile } from "@/lib/mjf/profiles";
-import type { MjfNestSettings } from "./settings";
+import { wallMargins, type MjfNestSettings } from "./settings";
 import { meshDataBounds } from "@/lib/geometry/meshData";
 import { HE } from "@/lib/mjf/hebrew";
 import type { BuildResult, NestPart, NestResult } from "./types";
@@ -42,18 +42,25 @@ export function partColor(i: number): string {
   return `#${hex(r)}${hex(g)}${hex(b)}`;
 }
 
-function areaChart(build: BuildResult, chamberArea: number): string {
+function areaChart(build: BuildResult, chamberArea: number, limitPct?: number): string {
   const w = 560, h = 120;
   const a = build.layerAreaMm2;
   let max = 0;
   for (const v of a) if (v > max) max = v;
   if (max <= 0) return "";
+  const limit = limitPct !== undefined && limitPct < 100 ? (limitPct / 100) * chamberArea : null;
+  const scale = Math.max(max, limit !== null ? limit * 1.08 : 0);
   const pts: string[] = [];
   for (let i = 0; i < a.length; i++) {
-    pts.push(`${((i / Math.max(1, a.length - 1)) * w).toFixed(1)},${(h - (a[i] / max) * h).toFixed(1)}`);
+    pts.push(`${((i / Math.max(1, a.length - 1)) * w).toFixed(1)},${(h - (a[i] / scale) * h).toFixed(1)}`);
   }
+  const limitLine =
+    limit !== null
+      ? `<line x1="0" x2="${w}" y1="${(h - (limit / scale) * h).toFixed(1)}" y2="${(h - (limit / scale) * h).toFixed(1)}" stroke="#ea580c" stroke-width="1.2" stroke-dasharray="6 4"/>
+<text x="${w - 2}" y="${Math.max(10, h - (limit / scale) * h - 3).toFixed(1)}" font-size="10" text-anchor="end" fill="#c2410c">סף ${limitPct}%</text>`
+      : "";
   return `<svg viewBox="0 0 ${w} ${h + 18}" width="100%" role="img" aria-label="שטח חתך לפי גובה">
-<polygon points="0,${h} ${pts.join(" ")} ${w},${h}" fill="#bfdbfe" stroke="#2563eb" stroke-width="1"/>
+<polygon points="0,${h} ${pts.join(" ")} ${w},${h}" fill="#bfdbfe" stroke="#2563eb" stroke-width="1"/>${limitLine}
 <text x="0" y="${h + 14}" font-size="10">תחתית</text><text x="${w}" y="${h + 14}" font-size="10" text-anchor="end">גובה ${n0(build.heightMm)} מ״מ</text>
 <text x="${w / 2}" y="${h + 14}" font-size="10" text-anchor="middle">שיא: ${n1((max / chamberArea) * 100)}% משטח התא</text></svg>`;
 }
@@ -264,6 +271,24 @@ export function buildReportHtml(build: BuildResult, ctx: ReportContext): string 
   if (build.interlocked.length > 0) {
     warn.push(`${HE.parts(build.interlocked.length)} לכודים בתוך חלק אחר או שלובים בו, ולא ניתן יהיה להפריד אותם אחרי ההדפסה.`);
   }
+  if (build.manuallyEdited) warn.push("העוגה נערכה ידנית אחרי הקינון.");
+  if ((build.zoneViolations ?? []).length > 0) warn.push(`${HE.parts(build.zoneViolations!.length)} חודרים לאזור אסור או שמור.`);
+  const heat = build.heat;
+  const heatLine = heat
+    ? `<p class="note">עומס חום (הערכה, לא נתון של HP): שכבה עמוסה ${n0(heat.peakPct)}% בגובה ${n0(heat.peakZMm)} מ״מ${heat.peakPct > settings.heatAreaWarnPct ? " ▲" : ""} · קפיצה מרבית ${n0(heat.jumpPct)}% בגובה ${n0(heat.jumpZMm)} מ״מ${heat.jumpPct > settings.heatJumpWarnPct ? " ▲" : ""} · ריכוז מקומי ${n0(heat.localPct)}% בחלון ${n0(heat.windowMm)} מ״מ, גובה ${n0(heat.localZMm)} מ״מ${heat.localPct > settings.heatLocalWarnPct ? " ▲" : ""}${settings.heatEnforce ? ` · הסף ${settings.heatAreaWarnPct}% נאכף בקינון` : ""}</p>`
+    : "";
+  const [mx0, mx1, my0, my1] = wallMargins(settings);
+  const zones = settings.zones ?? [];
+  const zonesBlock =
+    zones.length > 0 || settings.marginsPerWall
+      ? `<h2>אזורי התא</h2><p class="note">שוליים: שמאל ${mx0} · ימין ${mx1} · קדמית ${my0} · אחורית ${my1} מ״מ</p>${
+          zones.length > 0
+            ? `<table><tr><th>אזור</th><th>סוג</th><th>פינה X/Y/Z (מ״מ)</th><th>גודל X/Y/Z (מ״מ)</th></tr>${zones
+                .map((z) => `<tr><td>${esc(z.name)}</td><td>${z.kind === "samples" ? "שמור לדגימות" : "אסור"}</td><td dir="ltr">${z.minMm.map(n0).join(" / ")}</td><td dir="ltr">${z.sizeMm.map(n0).join(" / ")}</td></tr>`)
+                .join("")}</table>`
+            : ""
+        }`
+      : "";
   const costNote =
     cost.cost === null
       ? `<p class="note">לא הוזנו כל המחירים (${cost.missingHe.map(esc).join(", ")}), ולכן מוצגות כמויות בלבד.</p>`
@@ -304,7 +329,9 @@ ${costNote}
 <p class="note">מרחק מינימלי ${settings.spacingMm} מ״מ · שוליים ${settings.marginSideMm}/${settings.marginBottomMm}/${settings.marginTopMm} מ״מ (צד/תחתית/עליון) · רזולוציית קינון ${settings.voxelMm} מ״מ. זמני ההדפסה והקירור הם הערכות.</p>
 ${planSummary}
 <h2>שטח חתך מותך לפי גובה</h2>
-${areaChart(build, chamberArea)}
+${areaChart(build, chamberArea, settings.heatAreaWarnPct)}
+${heatLine}
+${zonesBlock}
 <h2>חלקים בעוגה</h2>
 <table><tr><th></th><th>חלק</th><th>מידות (מ״מ)</th><th>הזמנה</th><th>בעוגה זו</th><th>משקל (ג׳)</th><th>חלק יחסי</th><th>מחיר</th><th>נספר</th></tr>${rows}</table>
 ${cageBlock}

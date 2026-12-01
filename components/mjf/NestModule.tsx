@@ -32,6 +32,8 @@ import {
 import { renderThumbnail } from "@/lib/mjf/thumbnail";
 import { useWakeLock } from "@/lib/ui/useWakeLock";
 import { buildNestDebugPackage, nestDebugSnapshot } from "@/lib/nesting/debug";
+import { WARNING_ONLY_SETTINGS, sanitizeNestSettings } from "@/lib/nesting/settings";
+import { NEST_TEMPLATES_KEY } from "@/lib/parts/keys/nest";
 import { buildNestPackage } from "@/lib/nesting/exportBuild";
 import { minimalInterlockRemoval } from "@/lib/nesting/interlock";
 import { buildId, buildReportHtml, partColor } from "@/lib/nesting/report";
@@ -57,6 +59,8 @@ import { ExportPanel, RatesCard, TargetPicker } from "./nest/ExportPanel";
 import { PartPreviewCard, PartPreviewSheet } from "./nest/PartPreview";
 import { BuildDetails, ResultPanel } from "./nest/ResultPanel";
 import { SettingsPanel } from "./nest/SettingsPanel";
+import { TemplatesBar, type NestTemplate } from "./nest/TemplatesBar";
+import { ZonesOverlay, ZonesScene } from "./nest/ZonesScene";
 import {
   TARGETS,
   defaultJobName,
@@ -68,7 +72,7 @@ import {
   type RunMeta,
   type StepId,
 } from "./nest/shared";
-import { useNestPersistence } from "./nest/useNestPersistence";
+import { DEFAULT_CONFIG_EXTRAS, useNestPersistence, type NestConfigExtras } from "./nest/useNestPersistence";
 
 /** Column-major 4×4 from a row-major 3×3 rotation and a translation. */
 function placementMatrix(r: number[], t: [number, number, number], out: Float32Array, offset: number): void {
@@ -106,6 +110,11 @@ export function NestModule() {
   const [exportAnyway, setExportAnyway] = useState(false);
   const handle = useRef<MjfJobHandle<NestResult> | null>(null);
   const material = getMjfMaterial(materialId);
+  const [extras, setExtras] = useState<NestConfigExtras>(DEFAULT_CONFIG_EXTRAS);
+  const [templates, setTemplates] = useState<NestTemplate[]>([]);
+  const [activeTemplate, setActiveTemplate] = useState<string | null>(null);
+  const [zonesOpen, setZonesOpen] = useState(false);
+  const [showZones, setShowZones] = useState(true);
 
   const setStep = (next: StepId): void => {
     setStepRaw(next);
@@ -118,7 +127,8 @@ export function NestModule() {
   const running = job !== null;
   const { restored, saveFailed } = useNestPersistence({
     pool, settings, target, scope, materialId, rates, result, running, jobName, exported,
-    runMetaRef: runMeta,
+    runMetaRef: runMeta, extras, activeTemplate,
+    setExtras, setTemplates, setActiveTemplate,
     setPool, setMessages, setResult, setJobName, setExported, setStep: setStepRaw,
     setSettings, setTarget, setCarriers, setScope, setRates, setMaterialId,
   });
@@ -668,8 +678,47 @@ export function NestModule() {
 
   const set = <K extends keyof MjfNestSettings>(key: K, value: MjfNestSettings[K]): void => {
     setSettings((s) => ({ ...s, [key]: value }));
-    setResult(null);
+    // A threshold that only moves a warning leaves the builds as they are.
+    // The fused-area threshold is such a threshold unless it is enforced.
+    const warningOnly = WARNING_ONLY_SETTINGS.has(key) || (key === "heatAreaWarnPct" && !settings.heatEnforce);
+    if (!warningOnly) setResult(null);
   };
+
+  // --- Settings templates (F-17a) -------------------------------------------
+  const templateBase = activeTemplate === null ? DEFAULT_NEST_SETTINGS : templates.find((t) => t.name === activeTemplate)?.settings;
+  const templateModified = useMemo(
+    () => JSON.stringify(sanitizeNestSettings(templateBase)) !== JSON.stringify(sanitizeNestSettings(settings)),
+    [templateBase, settings]
+  );
+  const saveTemplate = async (name: string, overwrite: boolean): Promise<string | null> => {
+    if (!overwrite && templates.some((t) => t.name === name)) return "כבר יש תבנית בשם הזה. בחרו שם אחר או עדכנו אותה.";
+    // The calibration belongs to the material, not to a kind of job.
+    const next = [...templates.filter((t) => t.name !== name), { name, settings: sanitizeNestSettings(settings) }].sort((a, b) => a.name.localeCompare(b.name, "he"));
+    if (!(await storeSet(NEST_TEMPLATES_KEY, { templates: next }))) return "התבנית לא נשמרה: האחסון במכשיר מלא.";
+    setTemplates(next);
+    setActiveTemplate(name);
+    return null;
+  };
+  const templatesBar = (
+    <TemplatesBar
+      templates={templates}
+      active={activeTemplate}
+      modified={templateModified}
+      onPick={(name) => {
+        const picked = name === null ? DEFAULT_NEST_SETTINGS : templates.find((t) => t.name === name)?.settings;
+        setActiveTemplate(name);
+        setSettings(sanitizeNestSettings(picked));
+        setResult(null);
+      }}
+      onSave={saveTemplate}
+      onDelete={(name) => {
+        const next = templates.filter((t) => t.name !== name);
+        setTemplates(next);
+        setActiveTemplate(null);
+        void storeSet(NEST_TEMPLATES_KEY, { templates: next });
+      }}
+    />
+  );
   const notes = messages.map((m, i) => (
     <Notice key={i} tone={m.tone} testId={`nest-message-${m.tone}`}>
       {m.text}
@@ -816,8 +865,11 @@ export function NestModule() {
         onStart={start}
         onResetDefaults={() => {
           setSettings(DEFAULT_NEST_SETTINGS);
+          setActiveTemplate(null);
           setResult(null);
         }}
+        templatesBar={templatesBar}
+        onZonesToggle={setZonesOpen}
       />
     );
   } else if (step === "run") {
@@ -925,7 +977,11 @@ export function NestModule() {
   }
 
   // --- Main area -----------------------------------------------------------
-  const showTable = step === "parts" || step === "settings";
+  // While the zones are being edited the chamber takes the table's place,
+  // so every number typed is seen at once.
+  const zonesPreview = step === "settings" && zonesOpen;
+  const hasZones = settings.zones.length > 0 || settings.marginsPerWall;
+  const showTable = (step === "parts" || step === "settings") && !zonesPreview;
   const view = showTable ? (
     <NestPartsTable
       pool={pool}
@@ -960,11 +1016,14 @@ export function NestModule() {
   ) : (
     <MjfViewer
       chamberMm={machine.buildVolumeMm}
-      instances={instances}
-      clipHeightMm={clip}
+      instances={zonesPreview ? [] : instances}
+      clipHeightMm={zonesPreview ? null : clip}
       frame="chamber"
       frameKey="chamber"
-    />
+      overlay={hasZones || zonesPreview ? <ZonesOverlay shown={showZones} onToggle={setShowZones} /> : undefined}
+    >
+      {(hasZones || zonesPreview) && showZones && <ZonesScene settings={settings} />}
+    </MjfViewer>
   );
 
   const summary = build ? (
@@ -974,6 +1033,7 @@ export function NestModule() {
       <Kpi labelHe="צפיפות" value={`${build.densityPct.toFixed(1)}%`} testId="kpi-density" tone={build.densityPct > settings.warnDensityPct ? "warn" : undefined} />
       <Kpi labelHe="גובה" value={`${build.heightMm.toFixed(0)} מ״מ`} testId="kpi-height" />
       <Kpi labelHe="הפרות מרחק" value={String(build.spacingViolations.length)} testId="kpi-violations" tone={build.spacingViolations.length ? "error" : "ok"} />
+      {build.heat && <Kpi labelHe="שכבה עמוסה" value={`${build.heat.peakPct.toFixed(0)}%`} testId="kpi-peak-layer" tone={build.heat.peakPct > settings.heatAreaWarnPct ? "warn" : undefined} />}
     </>
   ) : (
     <>

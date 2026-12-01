@@ -16,6 +16,7 @@ import type { MjfNestSettings } from "@/lib/nesting/settings";
 import type { BuildResult, NestResult } from "@/lib/nesting/types";
 import { MobileActionBar, Notice, PrimaryButton, SecondaryButton } from "../ModuleShell";
 import { AreaChart } from "./AreaChart";
+import { heatWarnings } from "./HeatSection";
 import { chamberLitres, machine } from "./shared";
 
 /** Totals over every planned build. */
@@ -144,7 +145,7 @@ export function ResultPanel(props: ResultPanelProps) {
 export interface BuildDetailsProps {
   build: BuildResult;
   quantities: BuildQuantities;
-  settings: Pick<MjfNestSettings, "warnDensityPct" | "maxDensityPct">;
+  settings: MjfNestSettings;
   /** Height the 3D view is cut at, mm; null shows everything. */
   clip: number | null;
   onClipChange: (clip: number | null) => void;
@@ -190,7 +191,8 @@ export function BuildDetails(props: BuildDetailsProps) {
           <dt className="text-slate-500">אבקה להעמסה (סה״כ)</dt><dd data-testid="nest-loaded-powder">{(quantities.loadedPowderGrams / 1000).toFixed(1)} ק״ג</dd>
           <dt className="text-slate-500">אבקה טרייה נצרכת</dt><dd>{(quantities.freshPowderGrams / 1000).toFixed(2)} ק״ג</dd>
         </dl>
-        <AreaChart area={build.layerAreaMm2} stepMm={build.layerStepMm} chamberArea={machine.buildVolumeMm.x * machine.buildVolumeMm.y} cursorMm={clip} />
+        <AreaChart area={build.layerAreaMm2} stepMm={build.layerStepMm} chamberArea={machine.buildVolumeMm.x * machine.buildVolumeMm.y} cursorMm={clip} limitPct={settings.heatAreaWarnPct} />
+        <HeatList build={build} settings={settings} onShow={(z) => onClipChange(Math.min(Math.ceil(build.heightMm), Math.ceil(z + build.layerStepMm)))} />
         {/* On a phone, directly under the 3D view it cuts. */}
         <label className="flex flex-col gap-1 text-sm max-lg:-order-1">
           <span className="flex items-center justify-between text-slate-600 max-lg:min-h-6">
@@ -243,5 +245,34 @@ export function BuildDetails(props: BuildDetailsProps) {
           )}
         </details>
     </>
+  );
+}
+
+/** The fused-area warnings of a build: text first, the chart is the picture. */
+function HeatList({ build, settings, onShow }: { build: BuildResult; settings: MjfNestSettings; onShow: (zMm: number) => void }) {
+  const heat = build.heat;
+  if (!heat) return null;
+  const warnings = heatWarnings(heat, settings);
+  if (warnings.length === 0) {
+    return (
+      <p className="text-xs text-slate-500" data-testid="nest-heat-ok">
+        אין שכבה מעל {settings.heatAreaWarnPct}%. השכבה העמוסה ביותר: {heat.peakPct.toFixed(0)}% בגובה {heat.peakZMm.toFixed(0)} מ״מ.
+      </p>
+    );
+  }
+  return (
+    <Notice tone="warn" testId="nest-heat-warnings">
+      <span className="font-bold">עומס חום (הערכה, לא נתון של HP). האזהרה אינה חוסמת ייצוא.</span>
+      <ul className="mt-1 flex flex-col gap-1">
+        {warnings.slice(0, 3).map((w, i) => (
+          <li key={w.kind} className="flex items-start justify-between gap-2">
+            <span>{w.text}</span>
+            <button type="button" className="flex-none font-bold underline max-lg:min-h-11" data-testid={`nest-heat-show-${i}`} onClick={() => onShow(w.zMm)}>
+              הצג
+            </button>
+          </li>
+        ))}
+      </ul>
+    </Notice>
   );
 }

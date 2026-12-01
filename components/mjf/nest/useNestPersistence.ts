@@ -11,8 +11,10 @@
 
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { HE } from "@/lib/mjf/hebrew";
-import { DEFAULT_NEST_SETTINGS, EMPTY_COST_RATES, type MjfCostRates, type MjfNestSettings } from "@/lib/mjf/profiles";
+import { EMPTY_COST_RATES, type MjfCostRates, type MjfNestSettings } from "@/lib/mjf/profiles";
+import { sanitizeNestSettings } from "@/lib/nesting/settings";
 import type { NestResult } from "@/lib/nesting/types";
+import { NEST_CONFIG_KEY_V1, NEST_RESULT_KEY_V1, NEST_TEMPLATES_KEY } from "@/lib/parts/keys/nest";
 import {
   MJF_PREFS_KEY,
   NEST_CONFIG_KEY,
@@ -23,6 +25,7 @@ import {
   storeSet,
 } from "@/lib/parts/poolStore";
 import type { PoolPart } from "../nestPool";
+import type { NestTemplate } from "./TemplatesBar";
 import { TARGETS, type Carriers, type ExportTarget, type Message, type PlanScope, type RunMeta, type SavedRun, type StepId } from "./shared";
 
 type Setter<T> = Dispatch<SetStateAction<T>>;
@@ -42,6 +45,7 @@ export interface NestPersistenceOptions {
   exported: number[];
   /** Settings of the run the current result came from. */
   runMetaRef: RefObject<RunMeta | null>;
+  activeTemplate: string | null;
   // Where restored values go. All of them must be state setters (stable).
   setPool: Setter<PoolPart[]>;
   setMessages: Setter<Message[]>;
@@ -56,6 +60,54 @@ export interface NestPersistenceOptions {
   setScope: Setter<PlanScope>;
   setRates: Setter<MjfCostRates>;
   setMaterialId: Setter<string>;
+  /** Further values kept in the settings record (calibration, label pattern…). */
+  extras: NestConfigExtras;
+  setExtras: Setter<NestConfigExtras>;
+  setTemplates: Setter<NestTemplate[]>;
+  setActiveTemplate: Setter<string | null>;
+}
+
+/** Shop-level values stored beside the settings but not part of a template. */
+export interface NestConfigExtras {
+  /** Residual scale per material id: X, Y, Z (F-11a). */
+  scales: Record<string, [number, number, number]>;
+  /** Per-copy identifiers at export (F-34 / F-02). */
+  labels: { enabled: boolean; pattern: string; start: number };
+}
+
+export const DEFAULT_CONFIG_EXTRAS: NestConfigExtras = {
+  scales: {},
+  labels: { enabled: false, pattern: "{ORDER}-{N}", start: 1 },
+};
+
+function sanitizeExtras(raw: unknown): NestConfigExtras {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Partial<NestConfigExtras>;
+  const scales: NestConfigExtras["scales"] = {};
+  for (const [id, v] of Object.entries(r.scales ?? {})) {
+    if (Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === "number" && Number.isFinite(n) && n > 0.9 && n < 1.1)) scales[id] = [v[0], v[1], v[2]];
+  }
+  const l = r.labels;
+  return {
+    scales,
+    labels: {
+      enabled: l?.enabled === true,
+      pattern: typeof l?.pattern === "string" && l.pattern ? l.pattern.slice(0, 40) : DEFAULT_CONFIG_EXTRAS.labels.pattern,
+      start: typeof l?.start === "number" && l.start >= 1 ? Math.floor(l.start) : 1,
+    },
+  };
+}
+
+/** Old results lack the newer optional fields; anything malformed is dropped. */
+function usableResult(result: NestResult | undefined): result is NestResult {
+  return !!result && Array.isArray(result.builds) && result.builds.every((b) => Array.isArray(b.placements) && b.layerAreaMm2 !== undefined);
+}
+
+interface SavedConfig {
+  settings: MjfNestSettings;
+  target?: ExportTarget;
+  scope?: PlanScope;
+  extras?: NestConfigExtras;
+  activeTemplate?: string | null;
 }
 
 export function useNestPersistence(options: NestPersistenceOptions): {
@@ -64,7 +116,8 @@ export function useNestPersistence(options: NestPersistenceOptions): {
   /** The part list could not be saved (quota, private mode). */
   saveFailed: boolean;
 } {
-  const { pool, settings, target, scope, materialId, rates, result, running, jobName, exported, runMetaRef } = options;
+  const { pool, settings, target, scope, materialId, rates, result, running, jobName, exported, runMetaRef, extras, activeTemplate } = options;
+  const { setExtras, setTemplates, setActiveTemplate } = options;
   const { setPool, setMessages, setResult, setJobName, setExported, setStep, setSettings, setTarget, setCarriers, setScope, setRates, setMaterialId } = options;
   const [restored, setRestored] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
@@ -73,18 +126,30 @@ export function useNestPersistence(options: NestPersistenceOptions): {
     let alive = true;
     void Promise.all([
       storeGet<{ pool: PoolPart[]; settings?: MjfNestSettings; settingsVersion?: number; rates?: MjfCostRates; materialId?: string }>(NEST_POOL_KEY),
-      storeGet<{ settings: MjfNestSettings; target?: ExportTarget; scope?: PlanScope }>(NEST_CONFIG_KEY),
+      storeGet<SavedConfig>(NEST_CONFIG_KEY),
       storeGet<{ materialId?: string; rates?: MjfCostRates }>(MJF_PREFS_KEY),
       storeGet<SavedRun>(NEST_RESULT_KEY),
-    ]).then(([savedPool, config, prefs, savedRun]) => {
+      storeGet<SavedConfig>(NEST_CONFIG_KEY_V1),
+      storeGet<SavedRun>(NEST_RESULT_KEY_V1),
+      storeGet<{ templates?: NestTemplate[] }>(NEST_TEMPLATES_KEY),
+    ]).then(([savedPool, configV2, prefs, runV2, configV1, runV1, savedTemplates]) => {
       if (!alive) return;
+      // Records of the previous version are read when there is no current
+      // one, and replaced by the first save.
+      const config = configV2 ?? configV1;
+      const savedRun = runV2 ?? runV1;
+      if (runV1) void storeDelete(NEST_RESULT_KEY_V1);
+      const templates = (savedTemplates?.templates ?? []).filter((t) => t && typeof t.name === "string" && t.name);
+      setTemplates(templates);
+      if (config?.activeTemplate && templates.some((t) => t.name === config.activeTemplate)) setActiveTemplate(config.activeTemplate);
+      setExtras(sanitizeExtras(config?.extras));
       if (savedPool?.pool?.length) {
         setPool(savedPool.pool);
         setMessages([{ tone: "info", text: `שוחזרו ${HE.parts(savedPool.pool.length)} מהפעם הקודמת. הרשימה נשמרת במכשיר הזה בלבד.` }]);
       }
       // The last result comes back with the list it was made from. A result
       // that mentions a part the list no longer has is stale and is dropped.
-      if (savedRun?.result && savedPool?.pool?.length) {
+      if (usableResult(savedRun?.result) && savedRun && savedPool?.pool?.length) {
         const known = new Set([...savedPool.pool.map((p) => p.id), ...(savedRun.result.nestedParts ?? []).map((p) => p.id)]);
         const consistent = savedRun.result.builds.every((b) => b.placements.every((pl) => known.has(pl.partId)));
         if (consistent && savedRun.result.builds.length > 0) {
@@ -103,11 +168,11 @@ export function useNestPersistence(options: NestPersistenceOptions): {
       // Settings used to live inside the list record; read them from there
       // once, for lists saved before they moved.
       const legacy = savedPool?.settings;
-      if (config?.settings) setSettings({ ...DEFAULT_NEST_SETTINGS, ...config.settings });
+      if (config?.settings) setSettings(sanitizeNestSettings(config.settings));
       else if (legacy) {
-        const kept = { ...DEFAULT_NEST_SETTINGS, ...legacy };
+        const kept = sanitizeNestSettings(legacy);
         // The old 15% default cap is what split a full-looking pool in two.
-        if (!savedPool?.settingsVersion) kept.maxDensityPct = DEFAULT_NEST_SETTINGS.maxDensityPct;
+        if (!savedPool?.settingsVersion) kept.maxDensityPct = 100;
         setSettings(kept);
       }
       if (config?.target && config.target !== "custom") {
@@ -125,7 +190,7 @@ export function useNestPersistence(options: NestPersistenceOptions): {
       alive = false;
     };
     // Every setter is a state setter: stable, so this still runs once.
-  }, [runMetaRef, setPool, setMessages, setResult, setJobName, setExported, setStep, setSettings, setTarget, setCarriers, setScope, setRates, setMaterialId]);
+  }, [runMetaRef, setPool, setMessages, setResult, setJobName, setExported, setStep, setSettings, setTarget, setCarriers, setScope, setRates, setMaterialId, setExtras, setTemplates, setActiveTemplate]);
 
   useEffect(() => {
     if (!restored) return;
@@ -174,11 +239,11 @@ export function useNestPersistence(options: NestPersistenceOptions): {
   useEffect(() => {
     if (!restored) return;
     const timer = setTimeout(() => {
-      void storeSet(NEST_CONFIG_KEY, { settings, target, scope });
+      void storeSet(NEST_CONFIG_KEY, { settings, target, scope, extras, activeTemplate } satisfies SavedConfig);
       void storeSet(MJF_PREFS_KEY, { materialId, rates });
     }, 600);
     return () => clearTimeout(timer);
-  }, [settings, target, scope, materialId, rates, restored]);
+  }, [settings, target, scope, materialId, rates, restored, extras, activeTemplate]);
 
   return { restored, saveFailed };
 }

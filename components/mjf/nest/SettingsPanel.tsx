@@ -11,7 +11,9 @@ import { HE } from "@/lib/mjf/hebrew";
 import type { MjfNestSettings } from "@/lib/nesting/settings";
 import { MobileActionBar, Notice, NumberInput, PrimaryButton, SecondaryButton } from "../ModuleShell";
 import type { PoolPart } from "../nestPool";
+import { HeatSection } from "./HeatSection";
 import { machine, type PlanScope } from "./shared";
+import { ZonesSection, zoneError } from "./ZonesSection";
 
 /** What the run is about to assume about the parts that take part in it. */
 export interface NestPreflight {
@@ -45,17 +47,30 @@ export interface SettingsPanelProps {
   running: boolean;
   onStart: () => void;
   onResetDefaults: () => void;
+  /** The templates row (F-17a), already rendered. */
+  templatesBar?: ReactNode;
+  /** The zones section was opened or closed. */
+  onZonesToggle?: (open: boolean) => void;
+  /** Further advanced sections (calibration, …), already rendered. */
+  advancedExtra?: ReactNode;
+  /** The sinter-cage options shown while caging is on, already rendered. */
+  cageExtra?: ReactNode;
+  /** A reason the run cannot start, shown above the button. */
+  blockedHe?: string | null;
 }
 
 export function SettingsPanel(props: SettingsPanelProps) {
   const { notes, settings, onSet: set, scope, onScopeChange, onExcludeBlocking, onBackToParts, hasParts, running, onStart, onResetDefaults } = props;
   const { includedCount, unchecked, pending, blocking, unconfirmed, tinyCount } = props.preflight;
+  const zoneProblem = settings.zones.map(zoneError).find((e) => e !== null) ?? null;
+  const blockedHe = props.blockedHe ?? (zoneProblem ? `אי אפשר לקנן: ${zoneProblem} תקנו את האזור ב״הגדרות מתקדמות״.` : null);
   return (
     <div className="flex flex-col gap-4">
       {notes}
+      {props.templatesBar}
       <div className="grid grid-cols-2 gap-3">
         <NumberInput labelHe="מרחק בין חלקים" unitHe="מ״מ" value={settings.spacingMm} min={1} max={30} step={0.5} onChange={(v) => set("spacingMm", v)} testId="nest-spacing" />
-        <NumberInput labelHe="שוליים מהדפנות" unitHe="מ״מ" value={settings.marginSideMm} min={0} max={50} onChange={(v) => set("marginSideMm", v)} />
+        <NumberInput labelHe="שוליים מהדפנות" unitHe="מ״מ" value={settings.marginSideMm} min={0} max={50} onChange={(v) => set("marginSideMm", v)} hintHe="לחלקים מדויקים או קוסמטיים מומלץ 10–15 מ״מ" testId="nest-margin-side" />
         <NumberInput labelHe="צפיפות מרבית" unitHe="%" value={settings.maxDensityPct} min={1} max={100} onChange={(v) => set("maxDensityPct", v)} hintHe="100 = בלי תקרה" testId="nest-density" />
         <NumberInput labelHe="זמן חישוב מרבי" unitHe="שניות" value={settings.timeBudgetSec} min={0} max={900} step={10} onChange={(v) => set("timeBudgetSec", v)} hintHe="לכל העוגות יחד. אפשר לעצור בכל רגע" testId="nest-budget" />
       </div>
@@ -123,18 +138,23 @@ export function SettingsPanel(props: SettingsPanelProps) {
         )}
       </div>
 
+      {blockedHe && (
+        <Notice tone="error" testId="nest-start-blocked">
+          {blockedHe}
+        </Notice>
+      )}
       <MobileActionBar>
-        <PrimaryButton onClick={onStart} disabled={!hasParts || running || pending > 0} testId="nest-start">
+        <PrimaryButton onClick={onStart} disabled={!hasParts || running || pending > 0 || blockedHe !== null} testId="nest-start">
           {pending > 0 ? `ממתין לסיום הבדיקות (${includedCount - unchecked}/${includedCount})` : "התחל קינון"}
         </PrimaryButton>
       </MobileActionBar>
       {pending > 0 && (
-        <SecondaryButton onClick={onStart} disabled={running} testId="nest-start-now">
+        <SecondaryButton onClick={onStart} disabled={running || blockedHe !== null} testId="nest-start-now">
           התחל עכשיו בלי לחכות לבדיקות
         </SecondaryButton>
       )}
 
-      <details className="rounded-md border border-slate-200 p-3">
+      <details className="rounded-md border border-slate-200 p-3" data-testid="nest-advanced">
         <summary className="cursor-pointer text-sm font-bold text-slate-700 max-lg:py-2.5">הגדרות מתקדמות</summary>
         <div className="mt-3 grid grid-cols-2 gap-3">
           <NumberInput labelHe="שוליים מהתחתית" unitHe="מ״מ" value={settings.marginBottomMm} min={0} max={50} onChange={(v) => set("marginBottomMm", v)} />
@@ -159,12 +179,18 @@ export function SettingsPanel(props: SettingsPanelProps) {
           <div className="mt-2 grid grid-cols-2 gap-3">
             <NumberInput labelHe="חלק נחשב זעיר מתחת ל-" unitHe="מ״מ" value={settings.cageMaxPartMm} min={5} max={60} onChange={(v) => set("cageMaxPartMm", v)} />
             <NumberInput labelHe="גודל כלוב מרבי" unitHe="מ״מ" value={settings.cageInnerMm} min={20} max={200} step={5} onChange={(v) => set("cageInnerMm", v)} />
+            {props.cageExtra}
           </div>
         )}
         <label className="mt-3 flex items-center gap-2 text-sm max-lg:min-h-11 max-lg:gap-3">
           <input type="checkbox" checked={settings.allowNestingInside} onChange={(e) => set("allowNestingInside", e.target.checked)} />
           מותר למקם חלק בתוך חלל או חור של חלק אחר
         </label>
+        <div className="mt-3 flex flex-col gap-2">
+          <ZonesSection settings={settings} onSet={set} onToggle={props.onZonesToggle} />
+          <HeatSection settings={settings} onSet={set} />
+          {props.advancedExtra}
+        </div>
         <div className="mt-3">
           <SecondaryButton
             onClick={onResetDefaults}
