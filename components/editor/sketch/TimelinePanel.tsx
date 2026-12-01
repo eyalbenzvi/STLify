@@ -230,6 +230,9 @@ export function TimelineSection({ issues, building }: TimelineSectionProps) {
                         type="button"
                         className="flex min-w-0 items-center gap-1.5 text-start"
                         data-testid={`editor-timeline-select-${index}`}
+                        // Named by step number, not by the layer's name: the
+                        // layer list above already has a button with that name.
+                        aria-label={`בחירת שלב ${index + 1} בציר הזמן`}
                         title="בחירת השכבה"
                         onClick={() => dispatch({ type: "ui/select", selection: [layer.id] })}
                       >
@@ -277,7 +280,7 @@ export function TimelineSection({ issues, building }: TimelineSectionProps) {
                           </button>
                           <button
                             type="button"
-                            aria-label={`העלאת ${layer.name}`}
+                            aria-label={`העלאת שלב ${index + 1}`}
                             data-testid={`editor-timeline-up-${index}`}
                             disabled={index === 0}
                             className={smallButton}
@@ -287,7 +290,7 @@ export function TimelineSection({ issues, building }: TimelineSectionProps) {
                           </button>
                           <button
                             type="button"
-                            aria-label={`הורדת ${layer.name}`}
+                            aria-label={`הורדת שלב ${index + 1}`}
                             data-testid={`editor-timeline-down-${index}`}
                             disabled={index === layers.length - 1}
                             className={smallButton}
@@ -387,7 +390,7 @@ function TimelineValues(props: {
       <div className="mt-1 flex items-start justify-between gap-2">
         <span className="pt-1.5 text-slate-600">עומק</span>
         <ExpressionField
-          label={`עומק של ${layer.name}`}
+          label={`עומק, שלב ${index + 1} בציר הזמן`}
           testId={`editor-timeline-value-${index}`}
           value={layer.depthMm}
           expression={layer.bindings?.depthMm}
@@ -408,7 +411,7 @@ function TimelineValues(props: {
       <div className="mt-1 flex items-start justify-between gap-2">
         <span className="pt-1.5 text-slate-600">זווית</span>
         <ExpressionField
-          label={`זווית של ${layer.name}`}
+          label={`זווית, שלב ${index + 1} בציר הזמן`}
           testId={`editor-timeline-value-${index}`}
           value={layer.angleDeg}
           expression={layer.bindings?.angleDeg}
@@ -436,7 +439,7 @@ function TimelineValues(props: {
               {CONSTRAINT_NAMES_HE[constraint.kind]} ({constraint.refs.map((r) => entityLabelHe(layer.sketch, r)).join(", ")})
             </span>
             <ExpressionField
-              label={`${CONSTRAINT_NAMES_HE[constraint.kind]} ${k + 1} של ${layer.name}`}
+              label={`${CONSTRAINT_NAMES_HE[constraint.kind]} ${k + 1}, שלב ${index + 1} בציר הזמן`}
               testId={`editor-timeline-dim-${index}-${k}`}
               value={constraint.value ?? 0}
               expression={layer.bindings?.[dimensionBindingPath(constraint.id)]}
