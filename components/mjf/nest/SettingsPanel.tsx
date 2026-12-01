@@ -197,6 +197,19 @@ export function SettingsPanel(props: SettingsPanelProps) {
           <div className="mt-2 grid grid-cols-2 gap-3">
             <NumberInput labelHe="חלק נחשב זעיר מתחת ל-" unitHe="מ״מ" value={settings.cageMaxPartMm} min={5} max={60} onChange={(v) => set("cageMaxPartMm", v)} />
             <NumberInput labelHe="גודל כלוב מרבי" unitHe="מ״מ" value={settings.cageInnerMm} min={20} max={200} step={5} onChange={(v) => set("cageInnerMm", v)} />
+            <NumberInput labelHe="עובי המוטות" unitHe="מ״מ" value={settings.cageBarMm} min={1} max={1.5} step={0.1} onChange={(v) => set("cageBarMm", v)} testId="nest-cage-bar" />
+            <NumberInput labelHe="מרווח בין חלק לכלוב" unitHe="מ״מ" value={settings.cageGapMm} min={2} max={6} step={0.5} onChange={(v) => set("cageGapMm", v)} testId="nest-cage-gap" />
+            <div className="col-span-2 flex flex-col gap-1 text-sm" data-testid="nest-cage-opening">
+              <label className="flex items-center gap-2 max-lg:min-h-11 max-lg:gap-3">
+                <input type="checkbox" checked={settings.cageOpeningManualMm > 0} data-testid="nest-cage-opening-manual-toggle" onChange={(e) => set("cageOpeningManualMm", e.target.checked ? 4 : 0)} />
+                קבע את גודל הפתחים ידנית
+              </label>
+              {settings.cageOpeningManualMm > 0 ? (
+                <NumberInput labelHe="גודל הפתחים" unitHe="מ״מ" value={settings.cageOpeningManualMm} min={3} max={20} step={0.5} onChange={(v) => set("cageOpeningManualMm", v)} testId="nest-cage-opening-manual" />
+              ) : (
+                <span className="text-xs text-slate-400">מחושב: הממד האמצעי של החלק הקטן פחות {settings.cageOpeningClearanceMm} מ״מ, ולפחות {settings.cageMinOpeningMm} מ״מ. חלק קטן מזה לא נכנס לכלוב.</span>
+              )}
+            </div>
             {props.cageExtra}
           </div>
         )}

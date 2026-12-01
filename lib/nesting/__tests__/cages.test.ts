@@ -42,8 +42,18 @@ describe("planCages", () => {
     expect(plan.cages.length).toBeGreaterThan(0);
     expect(plan.cages.reduce((s, c) => s + c.contents[0].count, 0)).toBe(30);
     // The clip's middle dimension is 6 mm: the opening must be smaller.
-    expect(plan.cages[0].openingMm).toBeLessThan(6);
-    expect(plan.cages[0].openingMm).toBeGreaterThanOrEqual(2);
+    // …by the 1 mm clearance: 5 mm, and never under the 3 mm that can be cleaned.
+    expect(plan.cages[0].openingMm).toBeCloseTo(5, 6);
+    expect(plan.cages[0].cageVolumeMm3).toBeGreaterThan(0);
+    expect(plan.cages[0].cageVolumeMm3).toBeLessThan(plan.cages[0].sizeMm.x * plan.cages[0].sizeMm.y * plan.cages[0].sizeMm.z * 0.5);
+    // Parts keep the 2 mm gap from the bars (1.2 mm thick): nothing within 3.2 mm of the outer faces.
+    const kept = settings.cageBarMm + settings.cageGapMm;
+    const contents = plan.cageParts[0].mesh.positions.subarray((await import("../cages")).buildCageMesh(kernel, { x: plan.cages[0].sizeMm.x - 2 * settings.cageBarMm, y: plan.cages[0].sizeMm.y - 2 * settings.cageBarMm, z: plan.cages[0].sizeMm.z - 2 * settings.cageBarMm }, settings.cageBarMm, plan.cages[0].openingMm).positions.length);
+    for (let i = 0; i < contents.length; i += 3) {
+      expect(contents[i]).toBeGreaterThanOrEqual(kept - 1e-3);
+      expect(contents[i + 2]).toBeGreaterThanOrEqual(kept - 1e-3);
+      expect(contents[i]).toBeLessThanOrEqual(plan.cages[0].sizeMm.x - kept + 1e-3);
+    }
     expect(plan.cageParts[0].solidEnvelope).toBe(true);
     // Every caged part lies inside its cage's outer box.
     const b = meshDataBounds(plan.cageParts[0].mesh);
@@ -56,7 +66,27 @@ describe("planCages", () => {
     const plan = await planCages(kernel, [part("pin", [12, 1.5, 1.5], 10)], settings);
     expect(plan.cages).toHaveLength(0);
     expect(plan.rest).toHaveLength(1);
-    expect(plan.notesHe[0]).toContain("קטן מדי לכלוב");
+    expect(plan.notesHe[0]).toContain("לא הוכנס לכלוב: הממד האמצעי שלו 1.5 מ״מ");
+    expect(plan.notesHe[0]).toContain("3 מ״מ לפחות");
+  });
+});
+
+describe("cage opening rule (F-05)", () => {
+  it("is the smallest middle dimension minus 1 mm, at least 3 mm, at most 8 mm", async () => {
+    const { cageOpening } = await import("../cages");
+    const rule = { cageMinOpeningMm: 3, cageOpeningClearanceMm: 1 };
+    expect(cageOpening([6, 9, 7.5], rule)).toBeCloseTo(5, 9);
+    expect(cageOpening([4], rule)).toBeCloseTo(3, 9);
+    expect(cageOpening([3.9], rule)).toBeNull();
+    expect(cageOpening([40], rule)).toBe(8);
+    expect(cageOpening([], rule)).toBeNull();
+  });
+
+  it("a manual opening wider than the smallest part is used, with a warning", async () => {
+    const kernel = await getGeometryKernel();
+    const plan = await planCages(kernel, [part("clip", [10, 6, 4], 4)], { ...settings, cageOpeningManualMm: 7 });
+    expect(plan.cages[0].openingMm).toBe(7);
+    expect(plan.notesHe.some((n) => n.includes("עלול לצאת מהכלוב"))).toBe(true);
   });
 });
 

@@ -235,12 +235,12 @@ export function buildReportHtml(build: BuildResult, ctx: ReportContext): string 
   const cages = (ctx.result?.cages ?? []).filter((c) => groups.has(c.cageId));
   const cageBlock =
     cages.length > 0
-      ? `<h2>תכולת הכלובים</h2><table><tr><th>כלוב</th><th>תכולה</th></tr>${cages
+      ? `<h2>תכולת הכלובים</h2><table><tr><th>כלוב</th><th>תכולה</th><th>פתח (מ״מ)</th><th>נפח הכלוב (סמ״ק)</th></tr>${cages
           .map(
             (c) =>
               `<tr><td>${esc(c.name)}</td><td>${c.contents
                 .map((x) => `${x.count}× ${esc(byId.get(x.partId)?.name ?? x.partId)}${byId.get(x.partId)?.orderRef ? ` (${esc(byId.get(x.partId)!.orderRef!)})` : ""}`)
-                .join(", ")}</td></tr>`
+                .join(", ")}</td><td>${n1(c.openingMm)}</td><td>${c.cageVolumeMm3 !== undefined ? n1(c.cageVolumeMm3 / 1000) : "—"}</td></tr>`
           )
           .join("")}</table>`
       : "";
