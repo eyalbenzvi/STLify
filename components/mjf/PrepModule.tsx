@@ -92,6 +92,8 @@ import {
 
 let holeId = 1;
 
+const LABEL_FIELD_LOST_HE = "אזור התווית למזהה של כל עותק הוסר, כי הוא הוגדר על הצורה הקודמת של החלק. הגדירו אותו מחדש בכרטיס ״תווית״.";
+
 const SAMPLES = [
   { file: "trimesh_featuretype.stl", labelHe: "חלק מעובד (באינצ׳ים)" },
   { file: "nasa_fablab_artifact.stl", labelHe: "חלק מבחן ייצור" },
@@ -459,6 +461,7 @@ export function PrepModule() {
       options: { replaceLast?: boolean; keepDrain?: boolean; reframe?: boolean; customerChangeHe?: string; customerChangeBlocks?: boolean; expects?: string[] } = {}
     ) => {
       const before = reportRef.current;
+      const lostField = labelField !== null;
       setMesh(next);
       setPreview(null);
       // A new shape is a new thing to approve, and a label field reserved on
@@ -481,26 +484,34 @@ export function PrepModule() {
         // part worse somewhere else (a lattice strand below the minimum
         // wall, a hole that opened the mesh). The note must not hide that.
         const worse = newBlockersHe(before, r, options.expects);
-        setMessage(worse ? { ...said, tone: said.tone === "error" ? "error" : "warn", text: `${said.text} ${worse}` } : said);
+        // A field reserved for per-copy identifiers sat on the old shape.
+        const field = lostField ? LABEL_FIELD_LOST_HE : "";
+        setMessage(
+          worse || field
+            ? { ...said, tone: said.tone === "error" ? "error" : "warn", text: [said.text, worse, field].filter(Boolean).join(" ") }
+            : said
+        );
       }
     },
-    [runCheck, materialId, resetDrain, clearStrength]
+    [runCheck, materialId, resetDrain, clearStrength, labelField]
   );
 
   const undo = useCallback(async () => {
     if (history.length < 2) return;
     const previous = history[history.length - 2];
     setHistory((h) => h.slice(0, -1));
+    const lostField = labelField !== null;
     setMesh(previous.mesh);
     setPreview(null);
     setApproval(null);
+    setLabelField(null);
     clearStrength();
     setOverlay("none");
     resetDrain();
     setFrameKey(String(Date.now()));
     await runCheck(previous.mesh, materialId);
-    setMessage({ tone: "info", text: "הפעולה האחרונה בוטלה." });
-  }, [history, runCheck, materialId, resetDrain, clearStrength]);
+    setMessage(lostField ? { tone: "warn", text: `הפעולה האחרונה בוטלה. ${LABEL_FIELD_LOST_HE}` } : { tone: "info", text: "הפעולה האחרונה בוטלה." });
+  }, [history, runCheck, materialId, resetDrain, clearStrength, labelField]);
 
   const lighten = async (): Promise<void> => {
     if (!mesh) return;
@@ -585,6 +596,8 @@ export function PrepModule() {
       setDrainDirty(false);
       setHistory((h) => h.slice(0, -1));
       setMesh(base);
+      setApproval(null);
+      setLabelField(null);
       clearStrength();
       await runCheck(base, materialId);
       setMessage({ tone: "info", text: "כל חורי הניקוז הוסרו." });
@@ -1277,7 +1290,7 @@ export function PrepModule() {
         <LabelCard
           desktop={desktop}
           busy={busy}
-          hasMesh={!!mesh}
+          mesh={mesh}
           banned={labelBans}
           onBannedChange={setLabelBans}
           field={labelField}
@@ -1299,7 +1312,7 @@ export function PrepModule() {
         <TextureCard
           desktop={desktop}
           busy={busy}
-          hasMesh={!!mesh}
+          mesh={mesh}
           picking={pickRequest?.owner === "texture"}
           onRequestPick={(handler) => setPickRequest(handler ? { owner: "texture", handler } : null)}
           onPreview={setPreview}

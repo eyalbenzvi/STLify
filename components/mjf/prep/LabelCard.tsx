@@ -33,7 +33,8 @@ export interface LabelPreviewResult {
 export interface LabelCardProps {
   desktop: boolean;
   busy: boolean;
-  hasMesh: boolean;
+  /** The part as it is now; a proposal made for another shape is dropped. */
+  mesh: MeshData | null;
   /** Faces marked "no label" (kept with the part). */
   banned: string[];
   onBannedChange: (banned: string[]) => void;
@@ -54,7 +55,8 @@ export interface LabelCardProps {
 const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
 export function LabelCard(props: LabelCardProps) {
-  const { desktop, busy, hasMesh, banned, onBannedChange, field, onSuggest, onBuild, onApplyText, onApplyField, onPreview, onRequestPick, picking } = props;
+  const { desktop, busy, mesh, banned, onBannedChange, field, onSuggest, onBuild, onApplyText, onApplyField, onPreview, onRequestPick, picking } = props;
+  const hasMesh = !!mesh;
   const [kind, setKind] = useState<"text" | "field">("text");
   const [text, setText] = useState("");
   const [chars, setChars] = useState(8);
@@ -71,6 +73,19 @@ export function LabelCard(props: LabelCardProps) {
   const [changed, setChanged] = useState(false);
   /** Counts proposals shown, so the camera turns to each new one. */
   const [shown, setShown] = useState(0);
+  // The faces and the proposal belong to the shape they were computed on.
+  // When the part changes under them (hollowed, drilled, undone), applying
+  // the old proposal would put the OLD shape back, with a label on it.
+  const [madeFor, setMadeFor] = useState(mesh);
+  if (madeFor !== mesh) {
+    setMadeFor(mesh);
+    setFaces(null);
+    setPicked(null);
+    if (proposal) {
+      setProposal(null);
+      setChanged(true);
+    }
+  }
 
   const style: LabelStyle = { mode, capHeightMm, depthMm };
   const cleanText = text.trim().toUpperCase();
@@ -134,12 +149,15 @@ export function LabelCard(props: LabelCardProps) {
   const apply = async (): Promise<void> => {
     if (!proposal?.mesh || !proposal.placement) return;
     const where = faces && !picked && faces[chosen] ? faces[chosen].sideHe : "הפאה שנבחרה";
+    const applied = proposal;
+    // Withdrawn first: once the part changes, this proposal is history.
     onPreview(null);
-    if (kind === "text") {
-      await onApplyText(proposal.mesh, cleanText, `התווית ״${cleanText}״ נוספה ב${where}, ${mode === "deboss" ? "בעומק" : "בגובה"} ${depthMm} מ״מ.`);
-    } else onApplyField(proposal.placement);
     setProposal(null);
     setFaces(null);
+    setPicked(null);
+    if (kind === "text") {
+      await onApplyText(applied.mesh as MeshData, cleanText, `התווית ״${cleanText}״ נוספה ב${where}, ${mode === "deboss" ? "בעומק" : "בגובה"} ${depthMm} מ״מ.`);
+    } else onApplyField(applied.placement);
   };
 
   const fieldHe = (n: number): string => `נוסף אזור תווית ל-${n} תווים. המזהה ייכתב לכל עותק בשלב הייצוא של הקינון.`;
@@ -271,7 +289,7 @@ export function LabelCard(props: LabelCardProps) {
             <NumberInput labelHe="סיבוב" unitHe="°" value={quarterTurns * 90} min={0} max={270} step={90} onChange={(v) => { setQuarterTurns(Math.round(v / 90)); touch(); }} testId="prep-label-rot" />
           </div>
         )}
-        {changed && !proposal && <p className="text-amber-800">ההגדרות השתנו. הציגו הצעה מחדש.</p>}
+        {changed && !proposal && <p className="text-amber-800" data-testid="prep-label-stale">ההגדרות או החלק השתנו. הציגו הצעה מחדש.</p>}
         {base && !proposal?.mesh && (
           <SecondaryButton onClick={() => void build()} disabled={busy || !!badChar || (kind === "text" && cleanText.length === 0)} testId="prep-label-preview">
             הצג הצעה

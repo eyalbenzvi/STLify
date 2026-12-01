@@ -81,6 +81,18 @@ export function CutCard(props: CutCardProps) {
   const [initials, setInitials] = useState("");
   const [reference, setReference] = useState("");
   const fitMm = fit === "slip" ? CUT_DEFAULTS.slipFitMm : fit === "glue" ? CUT_DEFAULTS.glueFitMm : customFit;
+  // The plane and the proposal belong to the shape they were set on: after
+  // the part changes, the halves on screen are halves of something else.
+  const [madeFor, setMadeFor] = useState(mesh);
+  if (madeFor !== mesh) {
+    setMadeFor(mesh);
+    setAxisChoice(null);
+    setDistance(null);
+    if (proposal) {
+      setProposal(null);
+      setChanged(true);
+    }
+  }
 
   const showPlane = (nextAxis: Axis, nextAlong: number): void => {
     if (!mesh) return;
@@ -245,7 +257,7 @@ export function CutCard(props: CutCardProps) {
             <p className="text-xs text-slate-400">הפינים מוצבים לא-סימטרית, כדי שאי אפשר יהיה להרכיב הפוך, ובמרחק של רדיוס + {CUT_DEFAULTS.edgeBeyondRadiusMm} מ״מ לפחות מהשפה.</p>
           </>
         )}
-        {changed && !proposal && <p className="text-amber-800">ההגדרות השתנו. הציגו הצעה מחדש.</p>}
+        {changed && !proposal && <p className="text-amber-800" data-testid="prep-cut-stale">ההגדרות או החלק השתנו. הציגו הצעה מחדש.</p>}
         {!ok && (
           <SecondaryButton onClick={() => void build()} disabled={busy || !mesh} testId="prep-cut-preview">
             הצג הצעה

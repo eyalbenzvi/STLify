@@ -21,10 +21,11 @@ const PATTERNS: { id: TexturePattern; labelHe: string }[] = [
   { id: "diamonds", labelHe: "יהלום" },
 ];
 
-export function TextureCard({ desktop, busy, hasMesh, picking, onRequestPick, onBuild, onApply, onPreview }: {
+export function TextureCard({ desktop, busy, mesh, picking, onRequestPick, onBuild, onApply, onPreview }: {
   desktop: boolean;
   busy: boolean;
-  hasMesh: boolean;
+  /** The part as it is now; a proposal made for another shape is dropped. */
+  mesh: MeshData | null;
   picking: boolean;
   onRequestPick: (handler: ((point: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }) => void) | null) => void;
   onBuild: (face: { origin: V3; normal: V3 }, settings: TextureSettings) => Promise<TextureResult | null>;
@@ -38,6 +39,17 @@ export function TextureCard({ desktop, busy, hasMesh, picking, onRequestPick, on
   const [face, setFace] = useState<{ origin: V3; normal: V3 } | null>(null);
   const [proposal, setProposal] = useState<TextureResult | null>(null);
   const [changed, setChanged] = useState(false);
+  const hasMesh = !!mesh;
+  // A picked face and a proposal belong to the shape they were made on.
+  const [madeFor, setMadeFor] = useState(mesh);
+  if (madeFor !== mesh) {
+    setMadeFor(mesh);
+    setFace(null);
+    if (proposal) {
+      setProposal(null);
+      setChanged(true);
+    }
+  }
   const touch = (): void => {
     if (proposal) setChanged(true);
     setProposal(null);
@@ -92,7 +104,7 @@ export function TextureCard({ desktop, busy, hasMesh, picking, onRequestPick, on
           </button>
         )}
       </div>
-      {changed && !proposal && <p className="text-amber-800">ההגדרות השתנו. הציגו הצעה מחדש.</p>}
+      {changed && !proposal && <p className="text-amber-800" data-testid="prep-texture-stale">ההגדרות או החלק השתנו. {face ? "הציגו הצעה מחדש." : "בחרו פאה והציגו הצעה מחדש."}</p>}
       {face && !proposal?.mesh && (
         <SecondaryButton
           testId="prep-texture-preview"
