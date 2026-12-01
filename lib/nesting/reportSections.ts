@@ -57,3 +57,16 @@ export function copyIdsSection(table: CopyIdTable, buildIndex: number, parts: Ne
     : "המזהים אינם מוטבעים על החלקים: זיהוי לפי המיקום והמספר במפת הפריקה.";
   return `<h2>מזהים לעותקים</h2><p class="note">${how}${table.notesHe.length ? " " + table.notesHe.map(esc).join(" ") : ""}</p><table><tr><th>מזהה</th><th>חלק</th><th>עותק</th><th>הזמנה</th><th>עוגה</th><th>מספר במפה</th><th>פינה X/Y/Z (מ״מ)</th></tr>${body}</table>`;
 }
+
+/**
+ * Parts whose geometry was changed in part preparation (hollowed, drained,
+ * thickened, cut, wrapped), with the sign-off recorded there. The customer
+ * sent a different shape, and the build sheet is where that is on record.
+ */
+export function geometryChangesSection(rows: { name: string; note: string }[]): string {
+  if (rows.length === 0) return "";
+  return `<h2>שינויים בגאומטריה של הלקוח</h2><table><thead><tr><th>חלק</th><th>מה שונה ומי אישר</th></tr></thead><tbody>${rows
+    .map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.note)}</td></tr>`)
+    .join("")}</tbody></table>`;
+}
+

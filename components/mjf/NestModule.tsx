@@ -40,7 +40,7 @@ import { applyLabel } from "@/lib/mjf/labels";
 import { minimalInterlockRemoval } from "@/lib/nesting/interlock";
 import { expandKits } from "@/lib/nesting/kits";
 import { assignCopyIds, labelHook, orderCompleteness, sampleIdsHe } from "@/lib/nesting/orders";
-import { copyIdsSection, kitsSection, ordersSection, scaleSection } from "@/lib/nesting/reportSections";
+import { copyIdsSection, geometryChangesSection, kitsSection, ordersSection, scaleSection } from "@/lib/nesting/reportSections";
 import { checkScaledBuild, isUnitScale, scaleBuild, type ScaleFactors } from "@/lib/nesting/scale";
 import { buildId, buildReportHtml, partColor } from "@/lib/nesting/report";
 import { editKey } from "@/lib/nesting/editSession";
@@ -788,6 +788,11 @@ export function NestModule() {
         kitsSection(result.builds[index], result.kits, nameOf),
         ordersSection(orderLines.filter((l) => l.builds.includes(index + 1) || l.missing > 0)),
         copyIds ? copyIdsSection(copyIds, index, parts, pool.some((p) => p.labelField)) : "",
+        geometryChangesSection(
+          pool
+            .filter((p) => p.geometryApproval && result.builds[index].placements.some((pl) => pl.partId === p.id))
+            .map((p) => ({ name: p.name, note: p.geometryApproval as string }))
+        ),
       ].filter(Boolean),
     });
   };
