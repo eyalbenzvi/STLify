@@ -20,6 +20,9 @@ export type Matrix3 = number[];
 const S = Math.SQRT1_2;
 /** Row-major rotation by +45° about Z. */
 export const RZ45: Matrix3 = [S, -S, 0, S, S, 0, 0, 0, 1];
+/** …about X and about Y: a long part leaning across the chamber's height. */
+export const RX45: Matrix3 = [1, 0, 0, 0, S, -S, 0, S, S];
+export const RY45: Matrix3 = [S, 0, S, 0, 1, 0, -S, 0, S];
 
 export function multiply3(a: Matrix3, b: Matrix3): Matrix3 {
   const out = new Array<number>(9);

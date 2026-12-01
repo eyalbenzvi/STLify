@@ -51,6 +51,8 @@ export interface ResultPanelProps {
   debugPanel: ReactNode;
   /** `BuildDetails` of the build on screen. */
   children?: ReactNode;
+  /** One remedy for a part that was left out (release a lock, turn it…), already rendered. */
+  unplacedAction?: (unplaced: NestResult["unplaced"][number]) => ReactNode;
   /** Shown under the build tabs: the way into manual editing (desktop). */
   editControls?: ReactNode;
 }
@@ -58,6 +60,7 @@ export interface ResultPanelProps {
 export function ResultPanel(props: ResultPanelProps) {
   const { result, build, activeBuild, onSelectBuild, nameOf, lateUrgent, notes, interlock, plan, formatMoney, onToExport, onToSettings, debugPanel } = props;
   const anyViolation = result.builds.some((b) => b.spacingViolations.length > 0);
+  const diagonalCount = result.builds.reduce((n, b) => n + b.placements.filter((p) => p.diagonal).length, 0);
   const waiting = result.unplaced.length > 0 && result.unplaced.every((u) => u.reason === "nextBuild" || u.reason === "filler");
   return (
     <div className="flex flex-col gap-3">
@@ -75,6 +78,7 @@ export function ResultPanel(props: ResultPanelProps) {
             {result.unplaced.map((u) => (
               <li key={u.partId} className={`rounded border px-2 py-1 ${waiting ? "border-slate-200 bg-slate-50" : "border-amber-200 bg-amber-50"}`}>
                 {nameOf(u.partId)} ×{u.count}: {u.reasonHe}
+                {props.unplacedAction?.(u)}
               </li>
             ))}
           </ul>
@@ -86,6 +90,11 @@ export function ResultPanel(props: ResultPanelProps) {
         </Notice>
       )}
       {notes}
+      {diagonalCount > 0 && (
+        <Notice tone="info" testId="nest-diagonal-summary">
+          {diagonalCount === 1 ? "חלק אחד שובץ" : `${diagonalCount} חלקים שובצו`} באלכסון. סיבוב באלכסון משאיר מדרגות על פאות ישרות.
+        </Notice>
+      )}
       {build && build.interlocked.length > 0 && (
         <Notice tone="error" testId="nest-interlocked">
           {HE.parts(build.interlocked.length)} בעוגה הזו לכודים בתוך חלק אחר או שלובים בו, ולא ניתן יהיה להפריד אותם אחרי ההדפסה. אפשר לפתור את זה כאן:

@@ -28,7 +28,7 @@ import { meshDataBounds, meshDataVolume } from "@/lib/geometry/meshData";
 import type { MjfMachineProfile } from "@/lib/mjf/profiles";
 import { DEFAULT_NEST_SETTINGS, wallMargins, type MjfNestSettings, type NestZone } from "./settings";
 import { Container } from "./container";
-import { RZ45, axisPermutations, meshExtent, minBoxOrientation, multiply3, sameMatrix } from "./extraOrientations";
+import { RX45, RY45, RZ45, axisPermutations, meshExtent, minBoxOrientation, multiply3, sameMatrix } from "./extraOrientations";
 import { ORIENTATIONS, allowedOrientations, rotateMesh, rotatedExtent } from "./orientations";
 import { buildPartMask, type PartMask, type RowMask } from "./partMask";
 import type {
@@ -273,6 +273,12 @@ function extraMatrices(part: NestPart, byMode: number[]): number[][] {
     add(multiply3(RZ45, m));
   }
   if (part.orientation === "free") {
+    // Free parts may also lean: 45° about a horizontal axis uses the
+    // chamber's height for a part that is too long for its floor.
+    for (const m of [ORIENTATIONS[0], ORIENTATIONS[1]]) {
+      add(multiply3(RX45, m));
+      add(multiply3(RY45, m));
+    }
     const box = minBoxOrientation(part.mesh);
     if (box) for (const m of axisPermutations(box)) add(m);
   }
@@ -312,9 +318,14 @@ function prepareParts(parts: NestPart[], frame: Frame, settings: MjfNestSettings
     if (wanted && settings.diagonalMode !== "never") {
       const extra = extraMatrices(part, part.orientation === "locked" ? [0] : byMode);
       const fitting: number[] = [];
+      const seen = new Set<string>();
       for (const m of extra) {
         const e = meshExtent(part.mesh, m);
         if (e.x > usable.x + 1e-6 || e.y > usable.y + 1e-6 || e.z > usable.z + 1e-6) continue;
+        // Two candidates with the same box are the same candidate to a packer.
+        const box = `${e.x.toFixed(1)}|${e.y.toFixed(1)}|${e.z.toFixed(1)}`;
+        if (seen.has(box)) continue;
+        seen.add(box);
         if (offAxisAllowed) {
           matrices.push(m);
           extents.push(e);

@@ -1041,6 +1041,24 @@ export function NestModule() {
         onToExport={() => setStep("export")}
         onToSettings={() => setStep("settings")}
         debugPanel={debugPanel}
+        unplacedAction={(u) => {
+          const row = pool.find((p) => p.id === u.partId);
+          if (u.reason === "orientation" && row?.keepOrientation) {
+            return (
+              <button type="button" className="ms-2 font-bold underline max-lg:min-h-11" data-testid={`nest-unlock-${u.partId}`} onClick={() => update(u.partId, { keepOrientation: false })}>
+                שחרר נעילה לחלק הזה
+              </button>
+            );
+          }
+          if (u.reason === "heat") {
+            return (
+              <button type="button" className="ms-2 font-bold underline max-lg:min-h-11" data-testid={`nest-heat-reorient-${u.partId}`} onClick={() => update(u.partId, { orientation: "upright" })}>
+                שנה כיוון לעומד
+              </button>
+            );
+          }
+          return null;
+        }}
         editControls={
           build && isDesktop ? (
             <div className="flex flex-col gap-1">

@@ -180,6 +180,15 @@ export function SettingsPanel(props: SettingsPanelProps) {
             </select>
           </label>
         </div>
+        <label className="mt-3 flex flex-col gap-1 text-sm">
+          <span className="text-slate-600">זוויות ביניים</span>
+          <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm max-lg:min-h-11" value={settings.diagonalMode} data-testid="nest-diagonal" onChange={(e) => set("diagonalMode", e.target.value as MjfNestSettings["diagonalMode"])}>
+            <option value="blocked">רק לחלק שלא נכנס אחרת</option>
+            <option value="slender">גם לחלקים צרים וארוכים</option>
+            <option value="never">אף פעם</option>
+          </select>
+          <span className="text-xs leading-snug text-slate-400">סיבוב באלכסון משאיר מדרגות על פאות ישרות. נעלו כיוון לחלקים קוסמטיים.</span>
+        </label>
         <label className="mt-3 flex items-center gap-2 text-sm max-lg:min-h-11 max-lg:gap-3">
           <input type="checkbox" checked={settings.useCages} data-testid="nest-cages" onChange={(e) => set("useCages", e.target.checked)} />
           ארוז חלקים זעירים בכלובים (Sinter box), כדי שלא יאבדו בניקוי
