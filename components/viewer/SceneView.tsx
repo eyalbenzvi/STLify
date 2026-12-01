@@ -83,6 +83,11 @@ export interface SceneViewProps {
     radius: number;
     nonce: number;
   } | null;
+  /**
+   * Reference outlines drawn as thin lines (world coordinates): the selected
+   * dimensioned sketches, which have no body of their own.
+   */
+  referenceLines?: { points: [number, number, number][]; construction: boolean }[];
   /** Highlighted triangles on one body, from the sub-object selection. */
   faceSelection?: { layerId: string; triangles: number[] } | null;
   /** Fired in faceSelect mode with the clicked triangle. */
@@ -550,6 +555,18 @@ function SceneContent(props: SceneViewProps & { onRemoveMeasurement: (id: string
         />
       )}
 
+      {(props.referenceLines ?? []).map((line, index) => (
+        <Line
+          key={index}
+          points={line.points}
+          color={line.construction ? "#64748b" : "#7c3aed"}
+          lineWidth={line.construction ? 1 : 1.5}
+          dashed={line.construction}
+          dashSize={1.5}
+          gapSize={1}
+          depthTest={false}
+        />
+      ))}
       {measurements.map((m) => (
         <MeasurementView key={m.id} measurement={m} onRemove={onRemoveMeasurement} />
       ))}

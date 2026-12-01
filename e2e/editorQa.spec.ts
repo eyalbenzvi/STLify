@@ -146,4 +146,56 @@ test.describe("editor QA regressions, desktop", () => {
     await expect(page.getByTestId("viewport-dimensions")).toContainText("60.0 × 20.0 × 10.0");
     assertSilent();
   });
+
+  test("a hole placed on a boss that was added to a plate is drilled, not refused", async ({ page }) => {
+    const assertSilent = watchForErrors(page);
+    await buildPlate(page); // 40 × 20 × 10, layers: sketch, extrude
+    // A round boss in the middle, added to the plate and twice as high.
+    await page.getByTestId("editor-create-sketch").click();
+    await page.getByTestId("editor-sketch-plane-confirm").click();
+    await page.getByTestId("editor-sketch-tool-circle").click();
+    for (const text of ["22,10", "@6,0"]) {
+      await page.getByTestId("editor-sketch-coords").fill(text);
+      await page.getByTestId("editor-sketch-coords").press("Enter");
+    }
+    await page.getByTestId("editor-sketch-finish").click();
+    await page.getByTestId("editor-tool-extrude").click();
+    await page.getByTestId("editor-extrude-target").selectOption({ label: "הוצאה 1" });
+    await setField(page, "editor-extrude-depth", "20");
+    await page.getByTestId("editor-extrude-apply").click();
+    await expect(page.getByTestId("viewport-dimensions")).toHaveText(/40\.0 × 20\.0 × 20\.0 mm$/, { timeout: 60_000 });
+
+    // The body is the plate layer; the middle of the view is the boss's top.
+    await page.getByTestId("editor-timeline-select-1").click();
+    await page.keyboard.press("7");
+    await page.getByTestId("editor-tool-hole").click();
+    await page.getByTestId("editor-hole-pick").click();
+    await clickViewportCenter(page);
+    await expect(page.getByTestId("editor-hole-pick-status")).toContainText(", 20.0)");
+    await page.getByTestId("editor-hole-preview").click();
+    const table = page.getByTestId("editor-hole-before-after");
+    await expect(table).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId("editor-hole-refused")).toHaveCount(0);
+    await expect(table).toContainText("מידות חיצוניות");
+    await page.getByTestId("editor-hole-apply").click();
+    await expect(page.getByTestId("editor-timeline-op-1-0")).toHaveAttribute("data-state", "ok", { timeout: 60_000 });
+    assertSilent();
+  });
+
+  test("a selected dimensioned sketch does not break the viewport, and phone fields are 16 px", async ({ page }) => {
+    const assertSilent = watchForErrors(page);
+    await buildPlate(page);
+    await page.getByTestId("editor-timeline-select-0").click();
+    await expect(page.locator("canvas").first()).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const small = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("input:not([type=checkbox]):not([type=range]):not([type=file]):not([type=color]), select, textarea")]
+        .filter((el) => el.offsetParent !== null && parseFloat(getComputedStyle(el).fontSize) < 16)
+        .map((el) => el.getAttribute("aria-label") ?? el.tagName)
+    );
+    expect(small, "fields under 16 px make a phone zoom on focus").toEqual([]);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+    assertSilent();
+  });
 });

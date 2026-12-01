@@ -96,6 +96,8 @@ import { ToolsPanel } from "@/components/editor/ToolsPanel";
 import { DrawingDialog } from "@/components/editor/DrawingDialog";
 import { MechanicalDesignPanel } from "@/components/editor/mech/MechanicalDesignPanel";
 import { publishMechPick } from "@/components/editor/mech/pickBus";
+import { isConstraintSketchLayer } from "@/lib/sketch/sketchLayer";
+import { sketchPolylines } from "@/lib/sketch/sketchOutline";
 import { deleteParameter, parameterNameProblem, parameterUsage, renameParameter } from "@/lib/sketch/parameterEdit";
 import { AnalysisPanel } from "@/components/editor/AnalysisPanel";
 import { InspectPanel } from "@/components/editor/InspectPanel";
@@ -973,13 +975,21 @@ function EditorInner() {
     ? { min: selectedParts[0].stats.bounds.min.z, max: selectedParts[0].stats.bounds.max.z }
     : null;
 
+  // A dimensioned sketch has no body: show its outline while it is selected.
+  const sketchReferenceLines = useMemo(
+    () => selectedLayers.filter(isConstraintSketchLayer).flatMap((layer) => sketchPolylines(layer)),
+    [selectedLayers]
+  );
+
   const totalDims = useMemo(() => {
     const bounds = unionBounds(build.parts.map((p) => p.stats.bounds));
     return bounds ? boundsSize(bounds) : null;
   }, [build.parts]);
 
   return (
-    <div className="flex h-dvh flex-col bg-slate-100">
+    // Below the desktop breakpoint every text field is 16 px: a smaller one
+    // makes a phone browser zoom the page when the field is focused.
+    <div className="flex h-dvh flex-col bg-slate-100 max-lg:[&_input]:!text-base max-lg:[&_select]:!text-base max-lg:[&_textarea]:!text-base">
       <EditorHeader
         document={doc}
         canUndo={canUndo}
@@ -1325,6 +1335,7 @@ function EditorInner() {
             action={{ labelHe: "הורד קובץ עיצוב", onClick: handleDownloadDesign }}
           >
           <SceneView
+            referenceLines={sketchReferenceLines}
             document={doc}
             parts={build.parts}
             selection={selection}
