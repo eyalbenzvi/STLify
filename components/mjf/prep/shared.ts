@@ -73,6 +73,12 @@ export interface HistoryEntry {
    * cannot go to the nesting list before the change is approved.
    */
   customerChangeHe?: string;
+  /**
+   * True when the change must be signed off before the part can go to the
+   * nesting list (shrink-wrap, hole closing). Other recorded changes ask for
+   * the sign-off without blocking.
+   */
+  customerChangeBlocks?: boolean;
   /** Volume, not grams: the material can change after the entry is made. */
   volumeMm3: number;
 }

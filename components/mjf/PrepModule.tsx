@@ -440,7 +440,7 @@ export function PrepModule() {
       labelHe: string,
       next: MeshData,
       note?: (report: PartReport | null) => Message,
-      options: { replaceLast?: boolean; keepDrain?: boolean; reframe?: boolean; customerChangeHe?: string; keepLabelField?: boolean } = {}
+      options: { replaceLast?: boolean; keepDrain?: boolean; reframe?: boolean; customerChangeHe?: string; customerChangeBlocks?: boolean; keepLabelField?: boolean } = {}
     ) => {
       setMesh(next);
       setPreview(null);
@@ -454,7 +454,7 @@ export function PrepModule() {
       if (!options.keepDrain) resetDrain();
       if (options.reframe) setFrameKey(String(Date.now()));
       const r = await runCheck(next, materialId);
-      const entry: HistoryEntry = { labelHe, mesh: next, volumeMm3: r?.mass.volumeMm3 ?? 0, customerChangeHe: options.customerChangeHe };
+      const entry: HistoryEntry = { labelHe, mesh: next, volumeMm3: r?.mass.volumeMm3 ?? 0, customerChangeHe: options.customerChangeHe, customerChangeBlocks: options.customerChangeBlocks };
       setHistory((h) => (options.replaceLast ? [...h.slice(0, -1), entry] : [...h, entry]));
       // The note is written AFTER the re-check, so it can only claim what
       // the new geometry actually shows.
@@ -624,9 +624,11 @@ export function PrepModule() {
 
   /** Changes to the customer's geometry made here, and their sign-off as one line. */
   const customerChanges = history.flatMap((h) => (h.customerChangeHe ? [h.customerChangeHe] : []));
-  const approved = customerChanges.length === 0 || (!!approval && approval.initials.trim().length >= 2 && approval.reference.trim().length >= 2);
+  const signed = !!approval && approval.initials.trim().length >= 2 && approval.reference.trim().length >= 2;
+  const mustSign = history.some((h) => h.customerChangeHe && h.customerChangeBlocks);
+  const approved = !mustSign || signed;
   const approvalHe =
-    customerChanges.length > 0 && approval && approved
+    customerChanges.length > 0 && approval && signed
       ? `שונה: ${customerChanges.join("; ")}. אושר ע״י ${approval.initials}, אסמכתה ${approval.reference}`
       : undefined;
 
@@ -1012,7 +1014,8 @@ export function PrepModule() {
         onDiagnose={(target) => run("מאבחן את הרשת", (o) => runMjfJob("diagnose", { mesh: target }, o))}
         onStage={(target, stage) => run(stage === "standard" ? "מתקן את הרשת" : "סוגר חורים", (o) => runMjfJob("repairStage", { mesh: target, stage }, o))}
         onWrap={(target, voxelMm) => run("בונה מעטפת", (o) => runMjfJob("shrinkWrap", { mesh: target, voxelMm }, o))}
-        onCommit={(labelHe, next, noteHe, customerChangeHe) => commit(labelHe, next, () => ({ tone: "ok", text: noteHe }), { customerChangeHe })}
+        // What the wizard changes (patched holes, a new surface) must be signed off.
+        onCommit={(labelHe, next, noteHe, customerChangeHe) => commit(labelHe, next, () => ({ tone: "ok", text: noteHe }), { customerChangeHe, customerChangeBlocks: !!customerChangeHe })}
         onPreview={setPreview}
         onFocus={(point) => setFocus((f) => ({ point, key: (f?.key ?? 0) + 1 }))}
         onBack={() => setRepairOpen(false)}
@@ -1357,6 +1360,7 @@ export function PrepModule() {
         changesHe={history.length > 1 ? history.slice(1).map((h) => h.labelHe).join(", ") : "ללא שינוי"}
         costCard={estimate && <CostEstimateCard estimate={estimate} rates={rates} onRatesChange={setRates} />}
         customerChanges={customerChanges}
+        mustSign={mustSign}
         approval={approval}
         onApprovalChange={setApproval}
         fromNest={!!origin}

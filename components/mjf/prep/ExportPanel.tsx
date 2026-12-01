@@ -62,6 +62,8 @@ export interface ExportPanelProps {
   costCard: ReactNode;
   /** Changes made here to the customer's geometry, each with its numbers. */
   customerChanges: string[];
+  /** True when one of them blocks the hand-over to nesting until signed off. */
+  mustSign: boolean;
   /** The pricer's sign-off on them (gate G1b); null until given. */
   approval: GeometryApproval | null;
   onApprovalChange: (approval: GeometryApproval | null) => void;
@@ -81,8 +83,9 @@ export interface ExportPanelProps {
 export function ExportPanel(props: ExportPanelProps) {
   const { status, report, onSeeProblems, beforeGrams, afterGrams, changesHe, costCard, fromNest, onSaveToNest } = props;
   const { nestQuantity, onNestQuantityChange, onAddToNest, disabled, canDownload, onDownload } = props;
-  const { customerChanges, approval, onApprovalChange } = props;
-  const approved = customerChanges.length === 0 || (!!approval && approval.initials.trim().length >= 2 && approval.reference.trim().length >= 2);
+  const { customerChanges, approval, onApprovalChange, mustSign } = props;
+  const signed = !!approval && approval.initials.trim().length >= 2 && approval.reference.trim().length >= 2;
+  const approved = !mustSign || signed;
   return (
     <div className="flex flex-col gap-3">
       {status}
@@ -122,9 +125,11 @@ export function ExportPanel(props: ExportPanelProps) {
       </table>
       {costCard}
       {customerChanges.length > 0 && (
-        <div className={`rounded-lg border p-3 text-sm ${approved ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} data-testid="prep-g1b">
+        <div className={`rounded-lg border p-3 text-sm ${signed ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`} data-testid="prep-g1b">
           <h3 className="font-bold text-slate-800">שינוי בגאומטריה של הלקוח</h3>
-          <p className="mt-1 text-slate-700">החלק שונה כאן. לפני שהוא נכנס לרשימת הקינון נדרש אישור של מי שמתמחר מול הלקוח:</p>
+          <p className="mt-1 text-slate-700">
+            החלק שונה כאן. {mustSign ? "לפני שהוא נכנס לרשימת הקינון נדרש אישור של מי שמתמחר מול הלקוח:" : "רשמו את האישור של מי שמתמחר מול הלקוח לשינויים האלה:"}
+          </p>
           <ul className="mt-1 list-disc ps-5 text-slate-700">
             {customerChanges.map((c, i) => (
               <li key={i}>{c}</li>
@@ -152,7 +157,9 @@ export function ExportPanel(props: ExportPanelProps) {
               />
             </label>
           </div>
-          <p className="mt-1 text-xs text-slate-500">{approved ? "האישור נרשם ועובר עם החלק." : "בלי אישור אפשר להוריד את הקובץ, אבל לא להוסיף אותו לרשימת הקינון."}</p>
+          <p className="mt-1 text-xs text-slate-500">
+            {signed ? "האישור נרשם ועובר עם החלק." : mustSign ? "בלי אישור אפשר להוריד את הקובץ, אבל לא להוסיף אותו לרשימת הקינון." : "השינויים נרשמים עם החלק גם בלי אישור; מומלץ לאשר לפני ההדפסה."}
+          </p>
         </div>
       )}
       {fromNest ? (
