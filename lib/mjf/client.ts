@@ -81,18 +81,36 @@ export function runMjfJob<N extends MjfJobName>(
     send({ type: "run", id, name, input });
     return {
       promise,
-      cancel: () => send({ type: "cancel", id }),
+      // Abandoned HERE, at once: most jobs are one long synchronous
+      // calculation that cannot hear the message, and their result would
+      // otherwise arrive after "cancel" and be applied to the part anyway.
+      // The worker is still told, so a job that does listen stops early.
+      cancel: () => {
+        send({ type: "cancel", id });
+        const job = pending.get(id);
+        if (!job) return;
+        pending.delete(id);
+        job.reject(new MjfJobCancelled());
+      },
       stop: () => send({ type: "stop", id }),
     };
   }
   let cancelled = false;
   let stopRequested = false;
   const promise = executeMjfJob(name, input, {
-    onProgress: (f, l) => options.onProgress?.(f, l),
-    onPartial: (v) => options.onPartial?.(v),
+    onProgress: (f, l) => {
+      if (!cancelled) options.onProgress?.(f, l);
+    },
+    onPartial: (v) => {
+      if (!cancelled) options.onPartial?.(v);
+    },
     isCancelled: () => cancelled,
     isStopRequested: () => stopRequested,
     checkpoint: () => new Promise((resolve) => setTimeout(resolve, 0)),
+  }).then((result) => {
+    // A cancelled job never delivers a result, whether or not it noticed.
+    if (cancelled) throw new MjfJobCancelled();
+    return result;
   });
   return {
     promise,
