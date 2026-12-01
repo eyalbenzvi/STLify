@@ -20,7 +20,7 @@ import { runMjfJob, MjfJobCancelled, type MjfJobHandle } from "@/lib/mjf/client"
 import { buildCost, buildQuantities } from "@/lib/mjf/cost";
 import { HE, pluralHe } from "@/lib/mjf/hebrew";
 import {
-  DEFAULT_DESIGN_RULES,
+  designRulesFor,
   DEFAULT_NEST_SETTINGS,
   EMPTY_COST_RATES,
   MJF_MATERIALS,
@@ -33,10 +33,11 @@ import { useWakeLock } from "@/lib/ui/useWakeLock";
 import { buildNestDebugPackage, nestDebugSnapshot } from "@/lib/nesting/debug";
 import { WARNING_ONLY_SETTINGS, sanitizeNestSettings } from "@/lib/nesting/settings";
 import { NEST_TEMPLATES_KEY } from "@/lib/parts/keys/nest";
-import { buildNestPackage } from "@/lib/nesting/exportBuild";
+import { buildNestPackage, placeMesh } from "@/lib/nesting/exportBuild";
+import { applyLabel } from "@/lib/mjf/labels";
 import { minimalInterlockRemoval } from "@/lib/nesting/interlock";
 import { expandKits } from "@/lib/nesting/kits";
-import { assignCopyIds, orderCompleteness, sampleIdsHe } from "@/lib/nesting/orders";
+import { assignCopyIds, labelHook, orderCompleteness, sampleIdsHe } from "@/lib/nesting/orders";
 import { copyIdsSection, kitsSection, ordersSection, scaleSection } from "@/lib/nesting/reportSections";
 import { checkScaledBuild, isUnitScale, scaleBuild, type ScaleFactors } from "@/lib/nesting/scale";
 import { buildId, buildReportHtml, partColor } from "@/lib/nesting/report";
@@ -167,7 +168,7 @@ export function NestModule() {
             mesh,
             machineId: machine.id,
             materialId,
-            rules: DEFAULT_DESIGN_RULES,
+            rules: designRulesFor(materialId),
           }).promise;
           const check = {
             errors: report.errorCount,
@@ -200,7 +201,7 @@ export function NestModule() {
     returnHandled.current = true;
     // Runs once; no cancellation, because the list it updates re-renders
     // this effect's dependencies while the read is still in flight.
-    void storeGet<{ partId: string; name: string; mesh: PoolPart["rawMesh"] }>(PREP_RETURN_KEY).then((back) => {
+    void storeGet<{ partId: string; name: string; mesh: PoolPart["rawMesh"]; labelField?: PoolPart["labelField"]; geometryApproval?: string }>(PREP_RETURN_KEY).then((back) => {
       if (!back) return;
       void storeDelete(PREP_RETURN_KEY);
       const row = pool.find((p) => p.id === back.partId);
@@ -209,7 +210,17 @@ export function NestModule() {
         return;
       }
       // The returned mesh is already in millimetres.
-      const updated: PoolPart = { ...row, rawMesh: back.mesh, unit: "mm", unitGuessed: false, check: "pending" };
+      // The label field belongs to the returned geometry; an old one would
+      // point at a face that may no longer exist.
+      const updated: PoolPart = {
+        ...row,
+        rawMesh: back.mesh,
+        unit: "mm",
+        unitGuessed: false,
+        check: "pending",
+        labelField: back.labelField ?? null,
+        geometryApproval: back.geometryApproval || row.geometryApproval,
+      };
       setPool((list) => list.map((p) => (p.id === back.partId ? updated : p)));
       queueCheck(updated);
       setPreviewId(back.partId);
@@ -783,18 +794,54 @@ export function NestModule() {
           }
         }
       }
+      const engraved: { index: number; marked: number }[] = [];
       for (const index of indices) {
         const id = buildId(effectiveJob, index);
+        // Each copy's identifier is engraved where part preparation reserved
+        // a field for it. The field is in the part's own coordinates, so the
+        // label goes on before the copy is moved to its place.
+        const fields = new Map(pool.flatMap((p) => (p.labelField ? [[p.id, p.labelField] as const] : [])));
+        let marked = 0;
+        const perInstanceMesh =
+          copyIds && fields.size > 0
+            ? labelHook(
+                copyIds,
+                index,
+                (_placed, text, part, placement) => {
+                  const field = fields.get(part.id);
+                  if (!field) return null;
+                  try {
+                    return placeMesh(applyLabel(part.mesh, field, text), placement);
+                  } catch {
+                    return null;
+                  }
+                },
+                (_row, ok) => {
+                  if (ok) marked++;
+                }
+              )
+            : undefined;
         const blob = await buildNestPackage(exportedBuild(index), parts, {
           title: id,
           filePrefix: id,
           ...carriers,
           reportHtml: reportFor(index),
+          perInstanceMesh,
         });
+        if (perInstanceMesh) engraved.push({ index, marked });
         downloadBlob(blob, `mjf-${id}.zip`);
         await new Promise((r) => setTimeout(r, 150));
       }
       setExported((list) => [...new Set([...list, ...indices])]);
+      if (engraved.length > 0) {
+        const total = engraved.reduce((s, e) => s + e.marked, 0);
+        setMessages([
+          {
+            tone: "info",
+            text: `מזהה נחרט על ${total} עותקים (בקובץ השטוח ובקובצי ה-STL; בקובץ ה-3MF המשותף כל העותקים חולקים רשת אחת ולכן אינם מסומנים). חלק בלי שדה תווית, או שהמזהה ארוך מהשדה שלו, מופיע בטבלת המזהים בדף העוגה בלבד.`,
+          },
+        ]);
+      }
     } catch (err) {
       setMessages([{ tone: "error", text: `הייצוא נכשל: ${err instanceof Error ? err.message : "שגיאה לא צפויה"}. נסו לייצא עוגה אחת בכל פעם, או בלי קובצי ה-STL.` }]);
     } finally {
