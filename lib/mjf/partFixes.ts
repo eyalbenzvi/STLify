@@ -5,7 +5,7 @@
 
 import type { GeometryKernel, Solid } from "@/lib/geometry/kernel";
 import type { MeshData } from "@/lib/geometry/meshData";
-import { mergeComponents, splitComponents } from "@/lib/geometry/repair/cleanup";
+import { bodiesWithVoids } from "./bodies";
 
 export interface PiecesResult {
   pieces: MeshData[];
@@ -93,10 +93,8 @@ export function separateBodies(kernel: GeometryKernel, mesh: MeshData): PiecesRe
     solid.dispose();
     // A mesh the kernel refuses can still be told apart by connectivity.
     // Inward-wound shells are cavity walls and stay with the largest body.
-    const components = splitComponents(mesh);
-    const bodies = components.filter((c) => c.volumeMm3 > 1e-6);
-    const voids = components.filter((c) => c.volumeMm3 <= 1e-6);
-    pieces = bodies.map((c, i) => (i === 0 && voids.length > 0 ? mergeComponents([c, ...voids]) : c.mesh));
+    // Each cavity shell goes with the body that contains it.
+    pieces = bodiesWithVoids(mesh);
   } else {
     const parts = solid.decompose();
     solid.dispose();
