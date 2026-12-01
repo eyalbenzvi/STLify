@@ -199,7 +199,7 @@ export function PrepModule() {
   const desktop = useDesktop();
   const [showCog, setShowCog] = useState(false);
   // Measuring and sectioning act on the part itself, not on a proposal.
-  const tools = useViewerTools({ mesh, desktop, enabled: !preview && step !== "load" });
+  const tools = useViewerTools({ mesh, desktop, enabled: !preview && step !== "load" && !picking && !pickRequest, scope: step });
   const rules = useMemo(() => designRulesFor(materialId, ruleEdits[materialId]), [materialId, ruleEdits]);
   const preset = SCENARIO_PRESETS.find((p) => p.id === presetId) ?? SCENARIO_PRESETS[0];
 

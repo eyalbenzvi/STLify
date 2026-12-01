@@ -140,8 +140,22 @@ export interface ViewerTools {
 
 let resultId = 1;
 
-export function useViewerTools({ mesh, desktop, enabled }: { mesh: MeshData | null; desktop: boolean; enabled: boolean }): ViewerTools {
+export function useViewerTools({ mesh, desktop, enabled, scope }: {
+  mesh: MeshData | null;
+  desktop: boolean;
+  enabled: boolean;
+  /** Where the tools were opened (the step). Leaving it closes them. */
+  scope: string;
+}): ViewerTools {
   const [mode, setMode] = useState<"measure" | "section" | null>(null);
+  // The section clips the whole renderer, and a measurement waits for a
+  // click: neither may follow the user into another step, where a drain hole
+  // or a label face would be picked on geometry that is not drawn.
+  const [openedIn, setOpenedIn] = useState(scope);
+  if (openedIn !== scope) {
+    setOpenedIn(scope);
+    if (mode !== null) setMode(null);
+  }
   const [tool, setTool] = useState<ToolId>("wall");
   const [pending, setPending] = useState<Pending | null>(null);
   const [results, setResults] = useState<Result[]>([]);
