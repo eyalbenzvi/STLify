@@ -356,7 +356,7 @@ describe("binding validation", () => {
     parameters: ParameterDefinition[] = []
   ): DesignDocument {
     return {
-      schemaVersion: 3,
+      schemaVersion: 4,
       baseMode: "baseless",
       layers: [
         {

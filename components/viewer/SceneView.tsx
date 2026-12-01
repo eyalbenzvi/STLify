@@ -83,6 +83,13 @@ export interface SceneViewProps {
     radius: number;
     nonce: number;
   } | null;
+  /**
+   * Reference outlines drawn as thin lines (world coordinates): the selected
+   * dimensioned sketches, which have no body of their own.
+   */
+  referenceLines?: { points: [number, number, number][]; construction: boolean }[];
+  /** Points picked by the active design tool (world), marked on the body. */
+  pickMarkers?: { points: [number, number, number][]; joined: boolean };
   /** Highlighted triangles on one body, from the sub-object selection. */
   faceSelection?: { layerId: string; triangles: number[] } | null;
   /** Fired in faceSelect mode with the clicked triangle. */
@@ -413,6 +420,7 @@ function SceneContent(props: SceneViewProps & { onRemoveMeasurement: (id: string
     tool === "measure" ||
     tool === "placeOnSurface" ||
     tool === "drainHole" ||
+    tool === "opPick" ||
     tool === "faceSelect";
 
   const handlePartClick = useCallback(
@@ -440,7 +448,7 @@ function SceneContent(props: SceneViewProps & { onRemoveMeasurement: (id: string
         );
         return;
       }
-      if (tool === "placeOnSurface" || tool === "drainHole") {
+      if (tool === "placeOnSurface" || tool === "drainHole" || tool === "opPick") {
         const face = event.face;
         if (!face || !event.object) return;
         const worldNormal = face.normal
@@ -549,6 +557,27 @@ function SceneContent(props: SceneViewProps & { onRemoveMeasurement: (id: string
         />
       )}
 
+      {(props.referenceLines ?? []).map((line, index) => (
+        <Line
+          key={index}
+          points={line.points}
+          color={line.construction ? "#64748b" : "#7c3aed"}
+          lineWidth={line.construction ? 1 : 1.5}
+          dashed={line.construction}
+          dashSize={1.5}
+          gapSize={1}
+          depthTest={false}
+        />
+      ))}
+      {props.pickMarkers?.joined && props.pickMarkers.points.length === 2 && (
+        <Line points={props.pickMarkers.points} color="#2563eb" lineWidth={2} depthTest={false} />
+      )}
+      {(props.pickMarkers?.points ?? []).map((point, index) => (
+        <mesh key={index} position={point} renderOrder={10}>
+          <sphereGeometry args={[0.6, 12, 12]} />
+          <meshBasicMaterial color="#f97316" depthTest={false} transparent opacity={0.95} />
+        </mesh>
+      ))}
       {measurements.map((m) => (
         <MeasurementView key={m.id} measurement={m} onRemove={onRemoveMeasurement} />
       ))}
@@ -838,6 +867,11 @@ export function SceneView(
       {props.tool === "drainHole" && (
         <div className="pointer-events-none absolute start-1/2 top-3 -translate-x-1/2 rounded-md bg-teal-600/90 px-3 py-1 text-xs text-white shadow">
           לחצו על פני הגוף במקום שבו ייקדח חור הניקוז
+        </div>
+      )}
+      {props.tool === "opPick" && (
+        <div data-testid="editor-op-pick-hint" className="pointer-events-none absolute start-1/2 top-3 -translate-x-1/2 rounded-md bg-blue-600/90 px-3 py-1 text-xs text-white shadow">
+          לחצו על פאה ישרה של הגוף הנבחר
         </div>
       )}
       {props.printPreview.enabled && (

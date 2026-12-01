@@ -1,5 +1,6 @@
 /**
- * V3 domain model: layer-based design documents.
+ * V3 domain model: layer-based design documents (schema v4 adds the
+ * parametric timeline fields, all optional).
  *
  * Every linear value is in millimetres; every angle is in degrees.
  * Documents are plain JSON-serializable values (no class instances, no
@@ -21,7 +22,7 @@ export type { ParameterDefinition } from "@/lib/geometry/expression";
 export type { CalibrationSettings } from "@/lib/geometry/calibration";
 
 /** Schema version written into portable design files. */
-export const DESIGN_SCHEMA_VERSION = 3;
+export const DESIGN_SCHEMA_VERSION = 4;
 
 // ---------------------------------------------------------------------------
 // Transforms
@@ -64,7 +65,7 @@ export function identityTransform(): Transform3D {
 // Layers
 // ---------------------------------------------------------------------------
 
-export type LayerType =
+export type BuiltinLayerType =
   | "base"
   | "text"
   | "svg"
@@ -73,6 +74,20 @@ export type LayerType =
   | "primitive"
   | "sketch"
   | "hole";
+
+/**
+ * Layer types added through the layer-kind registry
+ * (lib/geometry/registry/layerKinds.ts). Empty here on purpose: a new kind
+ * adds itself from its own file by declaration merging, so this file is not
+ * edited for it.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface ExtensionLayerMap {}
+
+/** A layer of any registered extension kind (`never` while there are none). */
+export type ExtensionLayer = ExtensionLayerMap[keyof ExtensionLayerMap];
+
+export type LayerType = BuiltinLayerType | keyof ExtensionLayerMap;
 
 /**
  * How a shape layer participates in the printable result while in
@@ -117,6 +132,20 @@ export interface LayerCommon {
    * leaves the stored literal in place.
    */
   bindings?: Record<string, string>;
+  /**
+   * Schema v4. Ids of the layers this one is BUILT FROM (an extrusion's
+   * sketch). The order of `document.layers` is the timeline; the build
+   * resolves these in dependency order and folds their content into this
+   * layer's cache key, so an upstream change rebuilds exactly what depends
+   * on it. A reference that no longer resolves makes the layer fail visibly
+   * (see lib/sketch/timeline.ts) — it is never re-attached to something else.
+   */
+  inputs?: string[];
+  /**
+   * Schema v4. This layer's body is not a part of its own: it is added to,
+   * or cut from, the body of another layer when the document is assembled.
+   */
+  mergeInto?: { layerId: string; mode: "add" | "cut" };
   type: LayerType;
   /** User-facing layer name (free text, usually Hebrew). */
   name: string;
@@ -436,7 +465,11 @@ export type DesignLayer =
   | ImportedMeshLayer
   | PrimitiveLayer
   | SketchLayer
-  | HoleLayer;
+  | HoleLayer
+  | ExtensionLayer;
+
+/** The layers the editor's own switches handle, without extension kinds. */
+export type BuiltinLayer = Exclude<DesignLayer, ExtensionLayer>;
 
 /** Layers that produce a printable body of their own. */
 export type ShapeLayer = Exclude<DesignLayer, HoleLayer>;
@@ -490,6 +523,26 @@ export interface DesignDocument {
    * machine it was made for. Looked up before the built-in profiles.
    */
   customPrinters?: PrinterProfile[];
+  /**
+   * Schema v4. Named sets of parameter values ("S / M / L" of one part).
+   * Activating one writes its values into `parameters`.
+   */
+  configurations?: DesignConfiguration[];
+  /** Schema v4. Id of the configuration the parameters currently hold. */
+  activeConfigurationId?: string | null;
+  /**
+   * Schema v4. "Build up to here": layers after this one in `layers` are
+   * left out of the build. Null or absent builds everything.
+   */
+  timelineEndLayerId?: string | null;
+}
+
+/** A named set of values for the document's parameters. */
+export interface DesignConfiguration {
+  id: string;
+  name: string;
+  /** Parameter name -> literal value. A parameter not listed keeps its own. */
+  values: Record<string, number>;
 }
 
 /** User-editable overrides on top of a printability profile. */
@@ -614,6 +667,10 @@ export interface ModelIssue {
   actionHe?: string;
   /** World-space location to highlight, when known. */
   location?: { x: number; y: number; z: number };
+  /** The layer the issue is about, when it is about one (timeline status). */
+  layerId?: string;
+  /** The modifier of that layer the issue is about (code "modifier/failed"). */
+  modifierId?: string;
 }
 
 // ---------------------------------------------------------------------------

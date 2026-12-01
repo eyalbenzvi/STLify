@@ -3,6 +3,7 @@
  * a row's source mesh.
  */
 
+import type { LabelPlacement } from "@/lib/mjf/labels";
 import type { MeshData } from "@/lib/geometry/meshData";
 import { displayProxy } from "@/lib/mjf/displayMesh";
 import { massProperties } from "@/lib/mjf/massProperties";
@@ -23,6 +24,14 @@ export interface PoolPart {
   orientation: OrientationMode;
   sameOrientation: boolean;
   orderRef: string;
+  /** Name of the kit this row belongs to (F-08); empty or absent = none. */
+  kit?: string;
+  /** A cosmetic face: never turned to an off-axis orientation (F-10). */
+  keepOrientation?: boolean;
+  /** Where each copy's identifier is engraved, set in part preparation (F-02). */
+  labelField?: LabelPlacement | null;
+  /** Sign-off line for a change to the customer's geometry, for the build sheet. */
+  geometryApproval?: string;
   check:
     | {
         errors: number;

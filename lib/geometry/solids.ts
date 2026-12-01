@@ -31,6 +31,7 @@ import { compensatedHoleDiameterMm, type CalibrationSettings } from "./calibrati
 import { loadFont } from "./fonts";
 import type { Contour, GeometryKernel, Solid } from "./kernel";
 import { getMesh } from "./meshStore";
+import { findLayerKind } from "./registry/layerKinds";
 import { sampleContour, textToContours } from "./text";
 import * as THREE from "three";
 
@@ -435,5 +436,12 @@ export async function buildShapeLayerSolid(
       return buildStoredMeshSolid(kernel, layer.meshId, layer.id);
     case "importedMesh":
       return buildStoredMeshSolid(kernel, layer.meshId, layer.id);
+    default: {
+      // Not a built-in type: an extension kind from the layer-kind registry.
+      const extension: { type: string } = layer;
+      const kind = findLayerKind(extension.type);
+      if (!kind) throw new Error(`Unknown layer type: ${extension.type}`);
+      return kind.build(kernel, layer, { effectiveCombine });
+    }
   }
 }

@@ -20,14 +20,27 @@
 import type { GeometryKernel, Contour } from "@/lib/geometry/kernel";
 import type { MeshData } from "@/lib/geometry/meshData";
 import { meshDataBounds, meshDataVolume } from "@/lib/geometry/meshData";
-import type { MjfMachineProfile, MjfNestSettings } from "@/lib/mjf/profiles";
+import type { MjfMachineProfile } from "@/lib/mjf/profiles";
+import type { MjfNestSettings } from "./settings";
 import { nestBuilds, type NestOptions } from "./engine";
 import { placeMesh } from "./exportBuild";
 import type { CageInfo, NestHooks, NestPart, NestResult, UnplacedPart } from "./types";
 
-/** Smallest opening that still drains powder, mm. */
-export const MIN_CAGE_OPENING_MM = 2;
+/** Largest opening used however large the contents are, mm. */
 const MAX_CAGE_OPENING_MM = 8;
+
+/**
+ * Opening between the bars for a set of parts (F-05): below the MIDDLE
+ * dimension of the smallest part by the clearance — a part can only slip
+ * through a square hole when its two smaller dimensions both fit — and never
+ * below the smallest opening that can still be cleaned. Null when a part is
+ * too small for that.
+ */
+export function cageOpening(middleDimsMm: number[], settings: Pick<MjfNestSettings, "cageMinOpeningMm" | "cageOpeningClearanceMm">): number | null {
+  if (middleDimsMm.length === 0) return null;
+  const opening = Math.min(MAX_CAGE_OPENING_MM, Math.min(...middleDimsMm) - settings.cageOpeningClearanceMm);
+  return opening + 1e-9 >= settings.cageMinOpeningMm ? opening : null;
+}
 
 function sortedDims(mesh: MeshData): [number, number, number] {
   const b = meshDataBounds(mesh);
@@ -139,23 +152,33 @@ export async function planCages(
   const small: NestPart[] = [];
   const rest: NestPart[] = [];
   const notesHe: string[] = [];
-  let opening = MAX_CAGE_OPENING_MM;
+  const middles: number[] = [];
   for (const part of parts) {
     const d = sortedDims(part.mesh);
     if (part.quantity <= 0 || d[2] >= settings.cageMaxPartMm) {
       rest.push(part);
-    } else if (d[1] * 0.7 < MIN_CAGE_OPENING_MM) {
-      // Would slip through the smallest opening that still drains.
+    } else if (cageOpening([d[1]], settings) === null) {
+      // Would slip through the smallest opening that can still be cleaned.
       rest.push(part);
-      notesHe.push(`"${part.name}" קטן מדי לכלוב (היה נופל דרך פתח של ${MIN_CAGE_OPENING_MM} מ״מ) ושובץ חופשי.`);
+      notesHe.push(
+        `החלק '${part.name}' לא הוכנס לכלוב: הממד האמצעי שלו ${d[1].toFixed(1)} מ״מ, ופתח שאפשר לנקות דרכו הוא ${settings.cageMinOpeningMm} מ״מ לפחות. הוא ייפול דרך הפתח. הדפיסו אותו מחובר לעץ, או בלי כלוב.`
+      );
     } else {
       small.push(part);
-      opening = Math.min(opening, d[1] * 0.7);
+      middles.push(d[1]);
     }
   }
   if (small.length === 0) return { cageParts: [], cages: [], rest, notCaged: [], notesHe };
+  let opening = cageOpening(middles, settings) as number;
+  if (settings.cageOpeningManualMm > 0) {
+    opening = Math.max(settings.cageMinOpeningMm, settings.cageOpeningManualMm);
+    const smallest = Math.min(...middles);
+    if (opening >= smallest) notesHe.push(`פתח של ${opening} מ״מ גדול מהחלק הקטן ביותר (${smallest.toFixed(1)} מ״מ). הוא עלול לצאת מהכלוב.`);
+  }
 
-  const clearance = settings.spacingMm;
+  // Parts keep at least the cage gap from the bars (and the build's spacing
+  // from one another).
+  const clearance = Math.max(2, settings.cageGapMm);
   const edge = settings.cageInnerMm;
   const miniMachine: MjfMachineProfile = {
     id: "cage",
@@ -189,7 +212,7 @@ export async function planCages(
       for (let a = 0; a < 3; a++) used[a] = Math.max(used[a], p.boundsMm.max[a] + clearance);
     }
     const inner = { x: used[0], y: used[1], z: used[2] };
-    const t = settings.cageBarMm;
+    const t = Math.min(1.5, Math.max(1, settings.cageBarMm));
     const cageMesh = buildCageMesh(kernel, inner, t, opening);
     const meshes: MeshData[] = [cageMesh];
     const counts = new Map<string, number>();
@@ -227,10 +250,12 @@ export async function planCages(
       contents: [...counts.entries()].map(([partId, count]) => ({ partId, count })),
       sizeMm: { x: inner.x + 2 * t, y: inner.y + 2 * t, z: inner.z + 2 * t },
       openingMm: opening,
+      cageVolumeMm3: Math.abs(meshDataVolume(cageMesh)),
     });
   }
   if (cages.length > 0) {
-    notesHe.push(`${packed.placed} חלקים קטנים נארזו ב-${cages.length} כלובים, עם פתחים של ${opening.toFixed(1)} מ״מ. כלוב נפתח בחיתוך אחרי הניקוי.`);
+    const total = cages.reduce((sum, c) => sum + (c.cageVolumeMm3 ?? 0), 0);
+    notesHe.push(`${packed.placed} חלקים קטנים נארזו ב-${cages.length} כלובים, עם פתחים של ${opening.toFixed(1)} מ״מ. נפח הכלובים עצמם: ${(total / 1000).toFixed(1)} סמ״ק. כלוב נפתח בחיתוך אחרי הניקוי.`);
   }
   return { cageParts, cages, rest, notCaged: packed.unplaced, notesHe };
 }

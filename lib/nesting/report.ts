@@ -9,7 +9,8 @@
  */
 
 import { buildCost, buildQuantities, partShare } from "@/lib/mjf/cost";
-import type { MjfCostRates, MjfMachineProfile, MjfMaterialProfile, MjfNestSettings } from "@/lib/mjf/profiles";
+import type { MjfCostRates, MjfMachineProfile, MjfMaterialProfile } from "@/lib/mjf/profiles";
+import { wallMargins, type MjfNestSettings } from "./settings";
 import { meshDataBounds } from "@/lib/geometry/meshData";
 import { HE } from "@/lib/mjf/hebrew";
 import type { BuildResult, NestPart, NestResult } from "./types";
@@ -41,18 +42,25 @@ export function partColor(i: number): string {
   return `#${hex(r)}${hex(g)}${hex(b)}`;
 }
 
-function areaChart(build: BuildResult, chamberArea: number): string {
+function areaChart(build: BuildResult, chamberArea: number, limitPct?: number): string {
   const w = 560, h = 120;
   const a = build.layerAreaMm2;
   let max = 0;
   for (const v of a) if (v > max) max = v;
   if (max <= 0) return "";
+  const limit = limitPct !== undefined && limitPct < 100 ? (limitPct / 100) * chamberArea : null;
+  const scale = Math.max(max, limit !== null ? limit * 1.08 : 0);
   const pts: string[] = [];
   for (let i = 0; i < a.length; i++) {
-    pts.push(`${((i / Math.max(1, a.length - 1)) * w).toFixed(1)},${(h - (a[i] / max) * h).toFixed(1)}`);
+    pts.push(`${((i / Math.max(1, a.length - 1)) * w).toFixed(1)},${(h - (a[i] / scale) * h).toFixed(1)}`);
   }
-  return `<svg viewBox="0 0 ${w} ${h + 18}" width="100%" role="img" aria-label="שטח חתך לפי גובה">
-<polygon points="0,${h} ${pts.join(" ")} ${w},${h}" fill="#bfdbfe" stroke="#2563eb" stroke-width="1"/>
+  const limitLine =
+    limit !== null
+      ? `<line x1="0" x2="${w}" y1="${(h - (limit / scale) * h).toFixed(1)}" y2="${(h - (limit / scale) * h).toFixed(1)}" stroke="#ea580c" stroke-width="1.2" stroke-dasharray="6 4"/>
+<text x="${w - 2}" y="${Math.max(10, h - (limit / scale) * h - 3).toFixed(1)}" font-size="10" text-anchor="end" fill="#c2410c">סף ${limitPct}%</text>`
+      : "";
+  return `<svg viewBox="0 0 ${w} ${h + 18}" width="100%" role="img" direction="ltr" style="direction:ltr" aria-label="שטח חתך לפי גובה">
+<polygon points="0,${h} ${pts.join(" ")} ${w},${h}" fill="#bfdbfe" stroke="#2563eb" stroke-width="1"/>${limitLine}
 <text x="0" y="${h + 14}" font-size="10">תחתית</text><text x="${w}" y="${h + 14}" font-size="10" text-anchor="end">גובה ${n0(build.heightMm)} מ״מ</text>
 <text x="${w / 2}" y="${h + 14}" font-size="10" text-anchor="middle">שיא: ${n1((max / chamberArea) * 100)}% משטח התא</text></svg>`;
 }
@@ -78,6 +86,12 @@ export interface ReportContext {
   thumbnailOf?: (partId: string) => string | null;
   /** Copies of a part ordered in total, to print "8 of 10". */
   orderedOf?: (partId: string) => number;
+  /**
+   * Further sections, appended after the unpacking map in the order given.
+   * Each is a ready HTML fragment (typically `<h2>…</h2>` plus content) and
+   * is inserted AS IS — the caller escapes any text it puts in.
+   */
+  extraReportSections?: string[];
 }
 
 /** Identifier of one build: job name plus build number. */
@@ -221,12 +235,12 @@ export function buildReportHtml(build: BuildResult, ctx: ReportContext): string 
   const cages = (ctx.result?.cages ?? []).filter((c) => groups.has(c.cageId));
   const cageBlock =
     cages.length > 0
-      ? `<h2>תכולת הכלובים</h2><table><tr><th>כלוב</th><th>תכולה</th></tr>${cages
+      ? `<h2>תכולת הכלובים</h2><table><tr><th>כלוב</th><th>תכולה</th><th>פתח (מ״מ)</th><th>נפח הכלוב (סמ״ק)</th></tr>${cages
           .map(
             (c) =>
               `<tr><td>${esc(c.name)}</td><td>${c.contents
                 .map((x) => `${x.count}× ${esc(byId.get(x.partId)?.name ?? x.partId)}${byId.get(x.partId)?.orderRef ? ` (${esc(byId.get(x.partId)!.orderRef!)})` : ""}`)
-                .join(", ")}</td></tr>`
+                .join(", ")}</td><td>${n1(c.openingMm)}</td><td>${c.cageVolumeMm3 !== undefined ? n1(c.cageVolumeMm3 / 1000) : "—"}</td></tr>`
           )
           .join("")}</table>`
       : "";
@@ -257,13 +271,31 @@ export function buildReportHtml(build: BuildResult, ctx: ReportContext): string 
   if (build.interlocked.length > 0) {
     warn.push(`${HE.parts(build.interlocked.length)} לכודים בתוך חלק אחר או שלובים בו, ולא ניתן יהיה להפריד אותם אחרי ההדפסה.`);
   }
+  if (build.manuallyEdited) warn.push("העוגה נערכה ידנית אחרי הקינון.");
+  if ((build.zoneViolations ?? []).length > 0) warn.push(`${HE.parts(build.zoneViolations!.length)} חודרים לאזור אסור או שמור.`);
+  const heat = build.heat;
+  const heatLine = heat
+    ? `<p class="note">עומס חום (הערכה, לא נתון של HP): שכבה עמוסה ${n0(heat.peakPct)}% בגובה ${n0(heat.peakZMm)} מ״מ${heat.peakPct > settings.heatAreaWarnPct ? " ▲" : ""} · קפיצה מרבית ${n0(heat.jumpPct)}% בגובה ${n0(heat.jumpZMm)} מ״מ${heat.jumpPct > settings.heatJumpWarnPct ? " ▲" : ""} · ריכוז מקומי ${n0(heat.localPct)}% בחלון ${n0(heat.windowMm)} מ״מ, גובה ${n0(heat.localZMm)} מ״מ${settings.heatLocalWarnPct < 100 && heat.localPct > settings.heatLocalWarnPct ? " ▲" : ""}${settings.heatEnforce ? ` · הסף ${settings.heatAreaWarnPct}% נאכף בקינון` : ""}</p>`
+    : "";
+  const [mx0, mx1, my0, my1] = wallMargins(settings);
+  const zones = settings.zones ?? [];
+  const zonesBlock =
+    zones.length > 0 || settings.marginsPerWall
+      ? `<h2>אזורי התא</h2><p class="note">שוליים: שמאל ${mx0} · ימין ${mx1} · קדמית ${my0} · אחורית ${my1} מ״מ</p>${
+          zones.length > 0
+            ? `<table><tr><th>אזור</th><th>סוג</th><th>פינה X/Y/Z (מ״מ)</th><th>גודל X/Y/Z (מ״מ)</th></tr>${zones
+                .map((z) => `<tr><td>${esc(z.name)}</td><td>${z.kind === "samples" ? "שמור לדגימות" : "אסור"}</td><td dir="ltr">${z.minMm.map(n0).join(" / ")}</td><td dir="ltr">${z.sizeMm.map(n0).join(" / ")}</td></tr>`)
+                .join("")}</table>`
+            : ""
+        }`
+      : "";
   const costNote =
     cost.cost === null
       ? `<p class="note">לא הוזנו כל המחירים (${cost.missingHe.map(esc).join(", ")}), ולכן מוצגות כמויות בלבד.</p>`
       : `<p>עלות העוגה: ${money(cost.cost)} · מחיר כולל תוספת: ${money(cost.price)}</p>`;
   const blank = (label: string): string => `<div class="blank"><span>${label}</span><i></i></div>`;
 
-  return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>${esc(id)}</title>
+  return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(id)}</title>
 <style>
 body{font-family:system-ui,Arial,sans-serif;margin:24px;color:#0f172a;font-size:13px}
 h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:22px 0 8px;border-bottom:1px solid #cbd5e1;padding-bottom:4px}h3{font-size:13px;margin:0 0 6px}
@@ -278,8 +310,9 @@ table{border-collapse:collapse;width:100%}th,td{border:1px solid #cbd5e1;padding
 .olist{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 22px}.olist li{display:flex;align-items:center;gap:6px}
 .box{display:inline-block;width:14px;height:14px;border:1.5px solid #334155}
 @media print{body{margin:10mm}.band,.order{page-break-inside:avoid}}
+@media screen and (max-width:700px){body{margin:12px}table{display:block;overflow-x:auto;white-space:nowrap}.bandrow{flex-direction:column}.map{max-width:100%}.map svg{max-width:100%;height:auto}.plist{columns:1}.blank i{width:90px}}
 </style></head><body>
-<h1>${esc(ctx.title)} · ${esc(id)}</h1>
+<h1>${esc(ctx.title)} · <bdi dir="ltr">${esc(id)}</bdi></h1>
 <p class="note">${esc(machine.nameHe)} · ${esc(material.nameHe)}${ctx.dateHe ? " · " + esc(ctx.dateHe) : ""}</p>
 <div class="blanks">${blank("מפעיל")}${blank("אצוות אבקה / יחס רענון")}${blank("שעת התחלה")}${blank("שעת סיום")}${blank("אושר לפירוק")}</div>
 <div class="kpi">
@@ -297,7 +330,9 @@ ${costNote}
 <p class="note">מרחק מינימלי ${settings.spacingMm} מ״מ · שוליים ${settings.marginSideMm}/${settings.marginBottomMm}/${settings.marginTopMm} מ״מ (צד/תחתית/עליון) · רזולוציית קינון ${settings.voxelMm} מ״מ. זמני ההדפסה והקירור הם הערכות.</p>
 ${planSummary}
 <h2>שטח חתך מותך לפי גובה</h2>
-${areaChart(build, chamberArea)}
+${areaChart(build, chamberArea, settings.heatAreaWarnPct)}
+${heatLine}
+${zonesBlock}
 <h2>חלקים בעוגה</h2>
 <table><tr><th></th><th>חלק</th><th>מידות (מ״מ)</th><th>הזמנה</th><th>בעוגה זו</th><th>משקל (ג׳)</th><th>חלק יחסי</th><th>מחיר</th><th>נספר</th></tr>${rows}</table>
 ${cageBlock}
@@ -305,6 +340,6 @@ ${orderBlocks}
 ${unplaced}
 <h2>מפת פריקה</h2>
 <p class="note">מבט מלמעלה, מהשכבה העליונה כלפי מטה. כל חלק מופיע ברצועה שבה נמצא הקצה העליון שלו. המספרים תואמים לעמודת index בקובץ המיקומים.</p>
-${unpackMap(build, ctx, colorOf, 40)}
+${unpackMap(build, ctx, colorOf, 40)}${(ctx.extraReportSections ?? []).map((section) => `\n${section}`).join("")}
 </body></html>`;
 }

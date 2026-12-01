@@ -90,12 +90,30 @@ function defaultLabel(parts: Map<string, NestPart>): (p: Placement) => string {
   return (p) => `${parts.get(p.partId)?.name ?? p.partId} #${p.instance + 1}`;
 }
 
+/**
+ * Changes the mesh of ONE placed copy as it is written out, e.g. to engrave
+ * a serial number. Receives the mesh already at its final build coordinates
+ * and returns the mesh to write (it must not mutate its argument).
+ *
+ * Only the carriers that write each copy separately can honour it: the flat
+ * 3MF and the STL files. The instanced 3MF shares one mesh between all
+ * copies of a part and is written unchanged.
+ */
+export type PerInstanceMesh = (part: NestPart, placement: Placement, mesh: MeshData) => MeshData;
+
+/** A positioned copy, after the optional per-copy hook. */
+function positionedCopy(part: NestPart, placement: Placement, perInstanceMesh: PerInstanceMesh | undefined): MeshData {
+  const placed = placeMesh(part.mesh, placement);
+  return perInstanceMesh ? perInstanceMesh(part, placement, placed) : placed;
+}
+
 /** Model XML of a build. `instanced` shares one mesh between copies. */
 export function buildNestModelXml(
   build: BuildResult,
   parts: NestPart[],
   instanced: boolean,
-  title: string
+  title: string,
+  hooks: { perInstanceMesh?: PerInstanceMesh } = {}
 ): string {
   const byId = new Map(parts.map((p) => [p.id, p]));
   const label = defaultLabel(byId);
@@ -125,7 +143,7 @@ export function buildNestModelXml(
       const part = byId.get(p.partId);
       if (!part) return;
       chunks.push(`  <object id="${i + 1}" type="model" name="${xmlEscape(label(p))}">`);
-      meshXml(placeMesh(part.mesh, p), chunks);
+      meshXml(positionedCopy(part, p, hooks.perInstanceMesh), chunks);
       chunks.push("  </object>");
       items.push(`  <item objectid="${i + 1}"/>`);
     });
@@ -163,7 +181,7 @@ export function placementsCsv(build: BuildResult, parts: NestPart[]): string {
 }
 
 function safeName(name: string): string {
-  return name.replace(/\.stl$/i, "").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 60) || "part";
+  return name.replace(/\.(stl|step|stp|3mf|obj)$/i, "").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 60) || "part";
 }
 
 export interface BuildPackageOptions {
@@ -176,6 +194,8 @@ export interface BuildPackageOptions {
   stlZip: boolean;
   /** Printable HTML report, already rendered. */
   reportHtml?: string;
+  /** Applied to every positioned copy (flat 3MF, STL files). Default: none. */
+  perInstanceMesh?: PerInstanceMesh;
 }
 
 /**
@@ -197,7 +217,7 @@ export async function buildNestPackage(
     const blob = createZip([
       { name: "[Content_Types].xml", data: encoder.encode(CONTENT_TYPES) },
       { name: "_rels/.rels", data: encoder.encode(RELS) },
-      { name: "3D/3dmodel.model", data: encoder.encode(buildNestModelXml(build, parts, instanced, options.title)) },
+      { name: "3D/3dmodel.model", data: encoder.encode(buildNestModelXml(build, parts, instanced, options.title, { perInstanceMesh: options.perInstanceMesh })) },
     ]);
     return new Uint8Array(await blob.arrayBuffer());
   };
@@ -210,7 +230,7 @@ export async function buildNestPackage(
       const part = byId.get(p.partId);
       if (!part) continue;
       const name = `${String(i + 1).padStart(4, "0")}_${safeName(part.name)}_${p.instance + 1}.stl`;
-      entries.push({ name: `${prefix}-stl/${name}`, data: await stlBytes(placeMesh(part.mesh, p)) });
+      entries.push({ name: `${prefix}-stl/${name}`, data: await stlBytes(positionedCopy(part, p, options.perInstanceMesh)) });
     }
   }
   entries.push({ name: `${prefix}-placements.csv`, data: encoder.encode(placementsCsv(build, parts)) });
@@ -224,13 +244,14 @@ export async function buildNestThreeMfBlob(
   build: BuildResult,
   parts: NestPart[],
   instanced: boolean,
-  title: string
+  title: string,
+  hooks: { perInstanceMesh?: PerInstanceMesh } = {}
 ): Promise<Blob> {
   const encoder = new TextEncoder();
   const blob = createZip([
     { name: "[Content_Types].xml", data: encoder.encode(CONTENT_TYPES) },
     { name: "_rels/.rels", data: encoder.encode(RELS) },
-    { name: "3D/3dmodel.model", data: encoder.encode(buildNestModelXml(build, parts, instanced, title)) },
+    { name: "3D/3dmodel.model", data: encoder.encode(buildNestModelXml(build, parts, instanced, title, hooks)) },
   ]);
   return new Blob([blob], { type: "model/3mf" });
 }

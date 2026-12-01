@@ -65,18 +65,8 @@ export async function storeDelete(key: string): Promise<void> {
   }
 }
 
-export const NEST_POOL_KEY = "nest-pool-v1";
-/**
- * Nesting settings, kept apart from the part list: clearing the list for a
- * new job must not wipe the shop's tuned settings.
- */
-export const NEST_CONFIG_KEY = "nest-config-v1";
-/** Material and prices, shared by both MJF modules. */
-export const MJF_PREFS_KEY = "mjf-prefs-v1";
-export const PREP_HANDOFF_KEY = "prep-handoff-v1";
-/** A part edited in part preparation, on its way back to the nesting list. */
-export const PREP_RETURN_KEY = "prep-return-v1";
-/** The last nesting result, so a reload or a locked phone does not lose it. */
-export const NEST_RESULT_KEY = "nest-result-v1";
-/** The part being prepared and the work done on it so far. */
-export const PREP_SESSION_KEY = "prep-session-v1";
+// The keys live in one file per area, so each area adds its own without
+// touching this one. Re-exported for existing imports.
+export { MJF_PREFS_KEY } from "./keys/shared";
+export { NEST_CONFIG_KEY, NEST_POOL_KEY, NEST_RESULT_KEY } from "./keys/nest";
+export { PREP_HANDOFF_KEY, PREP_RETURN_KEY, PREP_SESSION_KEY } from "./keys/prep";

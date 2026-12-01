@@ -7,6 +7,7 @@
  * lives in lib/geometry/analysis/.
  */
 
+import { readBindingPath } from "./bindingPaths";
 import type {
   BaseLayer,
   DesignDocument,
@@ -20,6 +21,7 @@ import type {
 } from "@/types/design";
 import { getPrintabilityProfile } from "@/types/profiles";
 import { expressionDependencies } from "./expression";
+import { findLayerKind } from "./registry/layerKinds";
 import { DEFAULT_LIMITS, PARAM_RANGES, type ValidationIssue, type ValidationResult } from "./types";
 
 export { DEFAULT_LIMITS, PARAM_RANGES };
@@ -97,6 +99,12 @@ export function validateDocument(document: DesignDocument): ValidationResult {
         break;
       case "importedMesh":
         break; // geometric checks happen at build/analysis time
+      default: {
+        // Not a built-in type: an extension kind from the layer-kind registry.
+        const extension: { type: string } = layer;
+        const kind = findLayerKind(extension.type);
+        if (kind?.validate) issues.push(...kind.validate(layer, document));
+      }
     }
     validateTransform(layer, issues);
     validateBindings(layer, document, issues);
@@ -137,7 +145,8 @@ function validateBindings(
   for (const [field, expression] of Object.entries(bindings)) {
     if (!expression || !expression.trim()) continue;
 
-    if (typeof record[field] !== "number") {
+    // A top-level field, or a dotted path into the layer (bindingPaths.ts).
+    if (typeof readBindingPath(record, field) !== "number") {
       issues.push({
         code: "binding/unknown-field",
         severity: "warning",

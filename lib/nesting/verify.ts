@@ -126,15 +126,22 @@ export function findSpacingViolations(items: VerifyItem[], toleranceMm = 0.05): 
   const order = items.map((_, i) => i).sort(
     (i, j) => items[i].placement.boundsMm.min[0] - items[j].placement.boundsMm.min[0]
   );
+  // The sweep may stop only when NO later part can be in range. Later parts
+  // start further along X, but one of them may need a wider spacing than the
+  // pair at hand — so the exit uses the largest spacing of all, and the
+  // pair's own spacing only skips that pair.
+  let widest = 0;
+  for (const item of items) widest = Math.max(widest, item.spacingMm);
   for (let oi = 0; oi < order.length; oi++) {
     const A = items[order[oi]];
     const ab = A.placement.boundsMm;
     for (let oj = oi + 1; oj < order.length; oj++) {
       const B = items[order[oj]];
       const bb = B.placement.boundsMm;
+      if (bb.min[0] > ab.max[0] + widest) break;
       const need = Math.max(A.spacingMm, B.spacingMm);
-      if (bb.min[0] > ab.max[0] + need) break;
       if (
+        bb.min[0] > ab.max[0] + need ||
         bb.min[1] > ab.max[1] + need || ab.min[1] > bb.max[1] + need ||
         bb.min[2] > ab.max[2] + need || ab.min[2] > bb.max[2] + need
       ) {

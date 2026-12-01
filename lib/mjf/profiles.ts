@@ -111,7 +111,13 @@ export function getMjfMaterial(id: string): MjfMaterialProfile {
   return MJF_MATERIALS.find((m) => m.id === id) ?? MJF_MATERIALS[0];
 }
 
-/** Design-rule thresholds for the part-preparation checks. */
+/**
+ * Design-rule thresholds for the part-preparation checks.
+ *
+ * Sources (docs/ROADMAP-PLAN.md §8.2): [published] = HP / material-maker
+ * design guidance as recalled by the reviewing print expert, to be verified;
+ * [estimate] = shop experience. Every value is editable in the UI.
+ */
 export interface MjfDesignRules {
   /** Below this a wall is an error. */
   minWallErrorMm: number;
@@ -121,10 +127,30 @@ export interface MjfDesignRules {
   thickSectionWarnMm: number;
   /** Narrowest passage powder is assumed to drain through. */
   minPowderPassageMm: number;
-  /** Smallest hole that reliably stays open. */
+  /** Smallest hole that reliably stays open (warning below). */
   minHoleDiameterMm: number;
-  /** Gap below which separate bodies may fuse together. */
+  /** Below this a hole fuses shut. [published] */
+  minHoleClosedMm: number;
+  /** A blind hole deeper than this many diameters is hard to clean. [estimate] */
+  blindHoleDepthRatio: number;
+  /** Gap below which bodies printed together fuse. [published 0.7 → was 0.5] */
   minBodyClearanceMm: number;
+  /** Smallest height/depth of an embossed or debossed detail. [published] */
+  minEmbossMm: number;
+  /** Below this diameter a pin is fragile whatever its length. [estimate] */
+  minPinDiameterMm: number;
+  /** Below this diameter a LONG pin breaks in cleaning. [estimate] */
+  minLongPinDiameterMm: number;
+  /** Length from which a pin counts as long, mm. [estimate] */
+  longPinLengthMm: number;
+  /** Faces closer than this to the XY plane show layer steps, degrees. [published] */
+  shallowFaceAngleDeg: number;
+  /** A part whose largest dimension is below this is easily lost in cleaning, mm. [estimate] */
+  tinyPartMm: number;
+  /** Edges shorter than this are a mesh-quality finding, mm. */
+  shortEdgeMm: number;
+  /** Triangles longer than this many times their height are slivers. */
+  sliverAspectRatio: number;
   /** Length/thickness ratio above which a flat part is a warp risk. */
   warpAspectRatio: number;
   /** Flat-part length below which warp is not flagged, mm. */
@@ -137,10 +163,45 @@ export const DEFAULT_DESIGN_RULES: MjfDesignRules = {
   thickSectionWarnMm: 10,
   minPowderPassageMm: 2,
   minHoleDiameterMm: 1,
-  minBodyClearanceMm: 0.5,
+  minHoleClosedMm: 0.5,
+  blindHoleDepthRatio: 3,
+  minBodyClearanceMm: 0.7,
+  minEmbossMm: 1,
+  minPinDiameterMm: 1,
+  minLongPinDiameterMm: 2,
+  longPinLengthMm: 10,
+  shallowFaceAngleDeg: 20,
+  tinyPartMm: 5,
+  shortEdgeMm: 0.01,
+  sliverAspectRatio: 1000,
   warpAspectRatio: 40,
   warpMinLengthMm: 150,
 };
+
+/** Per-material overrides of the defaults. TPU is stricter. [estimate] */
+const MATERIAL_RULE_OVERRIDES: Record<string, Partial<MjfDesignRules>> = {
+  tpu01: { minWallErrorMm: 1.0, minWallWarnMm: 1.5, minBodyClearanceMm: 1.0 },
+};
+
+/** The shipped defaults for a material (before the user's own edits). */
+export function defaultDesignRulesFor(materialId: string): MjfDesignRules {
+  return { ...DEFAULT_DESIGN_RULES, ...(MATERIAL_RULE_OVERRIDES[materialId] ?? {}) };
+}
+
+/** Defaults for a material with the user's stored edits applied on top. */
+export function designRulesFor(materialId: string, edits?: Partial<MjfDesignRules> | null): MjfDesignRules {
+  const base = defaultDesignRulesFor(materialId);
+  if (!edits) return base;
+  const out = { ...base };
+  for (const key of Object.keys(base) as (keyof MjfDesignRules)[]) {
+    const v = edits[key];
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) out[key] = v;
+  }
+  return out;
+}
+
+/** Fit between parts assembled AFTER printing: total (diametral) clearance, mm. [published] */
+export const ASSEMBLY_CLEARANCE_MM = 0.4;
 
 /** Defaults for the weight-reduction operations. */
 export interface MjfPrepDefaults {
@@ -148,7 +209,7 @@ export interface MjfPrepDefaults {
   drainHoleCount: number;
   drainHoleDiameterMm: number;
   minDrainHoleDiameterMm: number;
-  latticeKind: "gyroid" | "schwarzP";
+  latticeKind: "gyroid" | "schwarzP" | "honeycomb";
   latticeCellMm: number;
   latticeWallMm: number;
   latticeShellMm: number;
@@ -161,7 +222,8 @@ export const DEFAULT_PREP: MjfPrepDefaults = {
   drainHoleCount: 2,
   drainHoleDiameterMm: 5,
   minDrainHoleDiameterMm: 2,
-  latticeKind: "gyroid",
+  // Honeycomb with drain passages is the default lattice (ROADMAP-PLAN §8.2).
+  latticeKind: "honeycomb",
   latticeCellMm: 10,
   latticeWallMm: 1,
   latticeShellMm: 2,
@@ -169,72 +231,9 @@ export const DEFAULT_PREP: MjfPrepDefaults = {
   dropHeightM: 1,
 };
 
-/** Build-level nesting parameters. */
-export interface MjfNestSettings {
-  /** Minimum gap between any two parts, mm. */
-  spacingMm: number;
-  /** Gap used instead for massive parts, mm. */
-  massiveSpacingMm: number;
-  /** A part is "massive" when its thickest section exceeds this, mm. */
-  massiveThicknessMm: number;
-  /** Margins from the chamber walls / floor / top, mm. */
-  marginSideMm: number;
-  marginBottomMm: number;
-  marginTopMm: number;
-  /**
-   * Stop adding parts once fused volume / chamber volume reaches this.
-   * 100 means no cap: a build is filled until nothing more fits.
-   */
-  maxDensityPct: number;
-  /** Density above which the report warns about part quality. */
-  warnDensityPct: number;
-  /** Optional cap on build height, mm (0 = use the whole chamber). */
-  maxBuildHeightMm: number;
-  /** Collision-grid resolution, mm. Smaller = denser builds, slower. */
-  voxelMm: number;
-  /** Spacing of candidate positions in X/Y, mm (found spots are then tightened). */
-  searchStepMm: number;
-  /** Orientations tried per freely-orientable part: 6, 12 or 24. */
-  orientationSamples: number;
-  /** Seconds the improvement search may run after the first solution. */
-  timeBudgetSec: number;
-  /** Parts whose largest dimension is below this go into a sinter cage. */
-  cageMaxPartMm: number;
-  /** Whether small parts are caged at all. */
-  useCages: boolean;
-  /** Largest inner edge of one cage, mm. */
-  cageInnerMm: number;
-  /** Thickness of the cage bars, mm. */
-  cageBarMm: number;
-  /** Allow a part inside another part's concavity. */
-  allowNestingInside: boolean;
-  /** Seed for the deterministic search. */
-  seed: number;
-}
-
-export const DEFAULT_NEST_SETTINGS: MjfNestSettings = {
-  spacingMm: 5,
-  massiveSpacingMm: 10,
-  massiveThicknessMm: 10,
-  marginSideMm: 5,
-  marginBottomMm: 5,
-  marginTopMm: 5,
-  // No cap by default: the brief is to fill each build as far as it goes.
-  // The report still warns above `warnDensityPct`.
-  maxDensityPct: 100,
-  warnDensityPct: 20,
-  maxBuildHeightMm: 0,
-  voxelMm: 2,
-  searchStepMm: 6,
-  orientationSamples: 12,
-  timeBudgetSec: 60,
-  cageMaxPartMm: 15,
-  useCages: false,
-  cageInnerMm: 60,
-  cageBarMm: 1.5,
-  allowNestingInside: true,
-  seed: 1,
-};
+// Build-level nesting parameters live with the nesting engine; re-exported
+// here so existing imports keep working.
+export { DEFAULT_NEST_SETTINGS, type MjfNestSettings } from "../nesting/settings";
 
 /**
  * Cost model inputs. Prices start EMPTY (null): there is no best practice

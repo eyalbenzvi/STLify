@@ -24,6 +24,8 @@ import { getMesh } from "@/lib/geometry/meshStore";
 import { NumberField } from "@/components/ui/NumberField";
 import { ToggleGroup } from "@/components/ui/ToggleGroup";
 import { TransformPanel } from "./TransformPanel";
+import { LAYER_KIND_PANELS } from "./kinds/registry";
+import { createElement } from "react";
 
 export interface PropertiesPanelProps {
   document: DesignDocument;
@@ -59,6 +61,10 @@ export function PropertiesPanel({ document, layer, onUpdate }: PropertiesPanelPr
           }
         />
       )}
+
+      {/* Extension kinds (lib/geometry/registry/layerKinds.ts) bring their own. */}
+      {Object.prototype.hasOwnProperty.call(LAYER_KIND_PANELS, layer.type) &&
+        createElement(LAYER_KIND_PANELS[layer.type], { document, layer, onUpdate })}
 
       <PivotControls layer={layer} onUpdate={onUpdate} />
 

@@ -15,6 +15,8 @@ import {
   GENERATOR_SPECS,
   type GeneratorKind,
 } from "@/lib/geometry/generators/specs";
+import { openSketchMode } from "@/components/editor/sketch/sketchModeStore";
+import { DesktopOnlyLine, useIsDesktop } from "@/components/editor/sketch/ui";
 
 /** Names come from the shared table so the menu and the layer agree. */
 const PRIMITIVE_ICONS: Record<PrimitiveKind, string> = {
@@ -49,12 +51,14 @@ export interface CreatePanelProps {
 function CreateButton({
   labelHe,
   title,
+  testId,
   disabled,
   onClick,
   children,
 }: {
   labelHe: string;
   title?: string;
+  testId?: string;
   disabled?: boolean;
   onClick: () => void;
   children?: React.ReactNode;
@@ -64,6 +68,7 @@ function CreateButton({
       type="button"
       disabled={disabled}
       title={title ?? labelHe}
+      data-testid={testId}
       onClick={onClick}
       className="flex flex-col items-center gap-0.5 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-600 transition-colors hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 disabled:cursor-not-allowed disabled:opacity-35"
     >
@@ -74,6 +79,7 @@ function CreateButton({
 }
 
 export function CreatePanel(props: CreatePanelProps) {
+  const isDesktop = useIsDesktop();
   return (
     <div className="flex flex-col gap-4">
       <div>
@@ -101,7 +107,20 @@ export function CreatePanel(props: CreatePanelProps) {
               ✐
             </span>
           </CreateButton>
+{isDesktop && (
+          <CreateButton labelHe="סקיצה במידות" title="סקיצה עם מידות ואילוצים, להוצאה ולסיבוב" testId="editor-create-sketch" disabled={props.busy} onClick={() => openSketchMode(null)}>
+            <span aria-hidden className="text-base leading-none">
+              ✎
+            </span>
+          </CreateButton>
+          )}
         </div>
+        {/* Drawing needs a mouse: on a phone the line stands where the button is. */}
+        {!isDesktop && (
+          <div className="mt-2">
+            <DesktopOnlyLine testId="editor-create-sketch-desktop-only" what="סקיצה במידות (ציור סקיצה והוספת אילוצים)." />
+          </div>
+        )}
       </div>
 
       <div>

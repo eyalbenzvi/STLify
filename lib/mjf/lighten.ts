@@ -21,6 +21,7 @@ import { findTrappedCavities } from "@/lib/voxel/cavities";
 import { distanceToSources, interiorDepthMm } from "@/lib/voxel/distance";
 import { chooseVoxelSize, trilinearSampler, type VoxelGrid } from "@/lib/voxel/grid";
 import { markSurfaceVoxels, voxelizeMesh } from "@/lib/voxel/voxelize";
+import { shellsOf } from "./bodies";
 import { massProperties } from "./massProperties";
 
 export class LightenError extends Error {
@@ -30,16 +31,42 @@ export class LightenError extends Error {
   }
 }
 
-export type LatticeKind = "gyroid" | "schwarzP";
+export type LatticeKind = "gyroid" | "schwarzP" | "honeycomb";
+
+/** Process defaults of the honeycomb lattice (docs/ROADMAP-PLAN.md §8.2). */
+export const HONEYCOMB_DEFAULTS = {
+  /** Thinnest cell wall allowed, mm. */
+  minWallMm: 1,
+  /** Diameter of the passages between cells, so the powder drains, mm. */
+  crossHoleMm: 3,
+};
 
 export interface LightenSettings {
   /** Solid skin kept on the outside, mm. */
   shellMm: number;
   /** Fill the void with a lattice instead of leaving it empty. */
-  lattice: { kind: LatticeKind; cellMm: number; wallMm: number } | null;
+  lattice: {
+    kind: LatticeKind;
+    cellMm: number;
+    wallMm: number;
+    /** Honeycomb: the axis the cells run along (default z). */
+    axis?: "x" | "y" | "z";
+    /** Honeycomb: diameter of the passages between cells, mm. */
+    crossHoleMm?: number;
+  } | null;
   /** Voxel budget for the erosion field. */
   maxVoxels?: number;
+  /** Largest result accepted, in triangles (default `MAX_RESULT_TRIANGLES`). */
+  maxResultTriangles?: number;
 }
+
+/**
+ * Largest lightened part that is handed back, in triangles. A honeycomb in a
+ * 200 × 300 mm plate comes out at 6.4 million: the re-check runs out of
+ * memory on it, the STL is 320 MB, and nothing downstream can nest it. The
+ * biggest result seen to work end to end is about 1.8 million.
+ */
+export const MAX_RESULT_TRIANGLES = 2_500_000;
 
 export interface LightenOutcome {
   mesh: MeshData;
@@ -62,7 +89,7 @@ export interface LightenOutcome {
  * lattice wall thinner than the tool's own 1 mm design rule. With √3 the
  * wall is 1.0–1.23 of the request: never thinner than asked.
  */
-export function latticeDistance(kind: LatticeKind, cellMm: number): (x: number, y: number, z: number) => number {
+export function latticeDistance(kind: Exclude<LatticeKind, "honeycomb">, cellMm: number): (x: number, y: number, z: number) => number {
   const k = (Math.PI * 2) / cellMm;
   const inv = 1 / (Math.sqrt(3) * k);
   if (kind === "gyroid") {
@@ -78,11 +105,59 @@ export function latticeDistance(kind: LatticeKind, cellMm: number): (x: number, 
  * cell volume; the mean wall is about 1.14 of the requested minimum.
  */
 export function latticeFillFraction(kind: LatticeKind, cellMm: number, wallMm: number): number {
+  // Hexagonal cells of width c with walls w: the open share is ((c − w)/c)².
+  if (kind === "honeycomb") return Math.min(1, 1 - ((cellMm - wallMm) / cellMm) ** 2);
   const area = kind === "gyroid" ? 3.09 : 2.35;
   return Math.min(1, (area * wallMm * 1.14) / cellMm);
 }
 
+/**
+ * Honeycomb as a void field, in millimetres: POSITIVE where there is no
+ * lattice material. Hexagonal cells of width `cellMm` (flat to flat) run
+ * along one axis with walls `wallMm` thick. Closed tubes would each trap
+ * their own powder, so round passages of `crossHoleMm` cross the walls in
+ * the three directions that join neighbouring cells, on staggered levels:
+ * every cell opens into all six of its neighbours.
+ */
+export function honeycombVoid(cellMm: number, wallMm: number, axis: "x" | "y" | "z", crossHoleMm: number): (x: number, y: number, z: number) => number {
+  const c = cellMm, half = wallMm / 2, r = crossHoleMm / 2;
+  const rectX = c, rectY = c * Math.sqrt(3);
+  const rowGap = (c * Math.sqrt(3)) / 2;
+  const pitch = Math.max(c * 1.5, crossHoleMm * 3);
+  const wrap = (v: number, period: number): number => v - period * Math.round(v / period);
+  const dirs = [0, 1, 2].map((i) => {
+    const t = (i * Math.PI) / 3;
+    return { nx: -Math.sin(t), ny: Math.cos(t), level: (i * pitch) / 3 };
+  });
+  return (x, y, z) => {
+    const u = axis === "x" ? y : axis === "y" ? z : x;
+    const v = axis === "x" ? z : axis === "y" ? x : y;
+    const t = axis === "x" ? x : axis === "y" ? y : z;
+    // Nearest cell centre: the hexagonal lattice is two offset rectangular ones.
+    const ax = wrap(u, rectX), ay = wrap(v, rectY);
+    const bx = wrap(u - rectX / 2, rectX), by = wrap(v - rectY / 2, rectY);
+    const useA = ax * ax + ay * ay <= bx * bx + by * by;
+    const qx = Math.abs(useA ? ax : bx), qy = Math.abs(useA ? ay : by);
+    // Distance to the cell's wall, measured square to it.
+    const toWall = c / 2 - Math.max(qx, qx / 2 + (qy * Math.sqrt(3)) / 2);
+    let open = toWall - half;
+    for (const d of dirs) {
+      const across = wrap(u * d.nx + v * d.ny, rowGap);
+      const along = wrap(t - d.level, pitch);
+      const tunnel = r - Math.hypot(across, along);
+      if (tunnel > open) open = tunnel;
+    }
+    return open;
+  };
+}
+
 const MAX_LEVELSET_CELLS = 10_000_000;
+/**
+ * Honeycomb: the level-set grid above which the result is known to come out
+ * too heavy (the 200 × 300 mm sample plate: 6.3 million cells, 6.4 million
+ * triangles; the machined sample at 2.2 million cells gives 1.2 million).
+ */
+const MAX_HONEYCOMB_CELLS = 4_500_000;
 
 /**
  * Interior depth that also respects features thinner than a voxel.
@@ -153,11 +228,15 @@ function buildVoid(
 ): Solid {
   const sample = trilinearSampler(grid, depth, 0);
   const lattice = settings.lattice;
-  const dist = lattice ? latticeDistance(lattice.kind, lattice.cellMm) : null;
+  const honeycomb = lattice?.kind === "honeycomb";
+  const crossHole = lattice?.crossHoleMm ?? HONEYCOMB_DEFAULTS.crossHoleMm;
+  const dist = lattice && lattice.kind !== "honeycomb" ? latticeDistance(lattice.kind, lattice.cellMm) : null;
+  const cells6 = lattice && honeycomb ? honeycombVoid(lattice.cellMm, lattice.wallMm, lattice.axis ?? "z", crossHole) : null;
   const halfWall = lattice ? lattice.wallMm / 2 : 0;
   const shell = settings.shellMm;
   const sdf = (p: { x: number; y: number; z: number }): number => {
     const inside = sample(p.x, p.y, p.z) - shell;
+    if (cells6) return Math.min(inside, cells6(p.x, p.y, p.z));
     if (!dist) return inside;
     return Math.min(inside, Math.abs(dist(p.x, p.y, p.z)) - halfWall);
   };
@@ -169,9 +248,24 @@ function buildVoid(
       z: grid.origin.z + grid.nz * grid.voxelMm,
     },
   };
-  let edge = lattice ? Math.min(lattice.wallMm / 2, lattice.cellMm / 12) : Math.max(grid.voxelMm, shell / 3);
+  let edge = lattice ? (honeycomb ? Math.min(lattice.wallMm / 2, crossHole / 4) : Math.min(lattice.wallMm / 2, lattice.cellMm / 12)) : Math.max(grid.voxelMm, shell / 3);
   const cells =
     ((bounds.max.x - bounds.min.x) * (bounds.max.y - bounds.min.y) * (bounds.max.z - bounds.min.z)) / edge ** 3;
+  if (cells > MAX_HONEYCOMB_CELLS && cells <= MAX_LEVELSET_CELLS && lattice && honeycomb) {
+    // Refused BEFORE the surface is built: building it and then refusing the
+    // result leaves the page without the memory for its next operation.
+    const coarser = Math.ceil(Math.max(lattice.wallMm, edge * Math.cbrt(cells / MAX_HONEYCOMB_CELLS) * 2) * 10 + 1) / 10;
+    throw new LightenError(
+      `השריג לא נוצר: כוורת עם דופן תא של ${lattice.wallMm} מ״מ בחלק בגודל הזה יוצאת במיליוני משולשים, יותר ממה שהבדיקה, הקינון ותוכנת המכונה מסוגלים לעבד. הגדילו את דופן התא ל-${coarser.toFixed(1)} מ״מ לפחות, או בחרו ריקון בלי שריג.`
+    );
+  }
+  if (cells > MAX_LEVELSET_CELLS && lattice && honeycomb) {
+    // A coarser grid would thin the walls below what was asked for, silently.
+    const possible = edge * Math.cbrt(cells / MAX_LEVELSET_CELLS) * 2;
+    throw new LightenError(
+      `השריג לא נוצר: החלק גדול מכדי לחשב דופן תא של ${lattice.wallMm} מ״מ בדיוק הנדרש. הדופן הדקה ביותר שאפשר לחשב לחלק הזה היא ${(Math.ceil(possible * 10) / 10).toFixed(1)} מ״מ.`
+    );
+  }
   if (cells > MAX_LEVELSET_CELLS) {
     edge *= Math.cbrt(cells / MAX_LEVELSET_CELLS);
     if (lattice) {
@@ -191,6 +285,13 @@ export function lightenPart(kernel: GeometryKernel, mesh: MeshData, settings: Li
   if (lattice) {
     if (!(lattice.cellMm > 0) || !(lattice.wallMm > 0)) throw new LightenError("גודל התא ועובי הדופן של השריג חייבים להיות גדולים מאפס");
     if (lattice.wallMm >= lattice.cellMm / 3) throw new LightenError("דופן השריג עבה מדי ביחס לגודל התא, ולא יישאר חלל");
+    if (lattice.kind === "honeycomb") {
+      if (lattice.wallMm < HONEYCOMB_DEFAULTS.minWallMm - 1e-9) throw new LightenError(`השריג לא נוצר: דופן תא של ${lattice.wallMm} מ״מ דקה מהמינימום לכוורת (${HONEYCOMB_DEFAULTS.minWallMm} מ״מ).`);
+      const hole = lattice.crossHoleMm ?? HONEYCOMB_DEFAULTS.crossHoleMm;
+      if (lattice.cellMm - lattice.wallMm < hole + 1) {
+        throw new LightenError(`השריג לא נוצר: בתא של ${lattice.cellMm} מ״מ אין מקום לחורי מעבר של ${hole} מ״מ, והאבקה תישאר כלואה. הגדילו את גודל התא ל-${Math.ceil(hole + 1 + lattice.wallMm)} מ״מ לפחות.`);
+      }
+    }
   }
   const warningsHe: string[] = [];
   const before = massProperties(mesh);
@@ -221,6 +322,26 @@ export function lightenPart(kernel: GeometryKernel, mesh: MeshData, settings: Li
   try {
     cavity = dropSmallVoids(kernel, buildVoid(kernel, grid, depth, settings, warningsHe));
     if (cavity.isEmpty()) throw new LightenError("לא נוצר חלל. נסו דופן דקה יותר.");
+    if (lattice?.kind === "honeycomb") {
+      // One connected void, by construction: a pocket the passages do not
+      // reach (a cell clipped by the outer wall) is left solid instead of
+      // becoming a second place for powder to stay.
+      const pieces = cavity.decompose();
+      cavity = null;
+      let largest = 0;
+      const volumes = pieces.map((p) => p.volumeMm3());
+      volumes.forEach((v, i) => {
+        if (v > volumes[largest]) largest = i;
+      });
+      let left = 0;
+      pieces.forEach((p, i) => {
+        if (i === largest) return;
+        left += volumes[i];
+        p.dispose();
+      });
+      cavity = pieces[largest];
+      if (pieces.length > 1) warningsHe.push(`${pieces.length - 1} תאים קטועים שחורי המעבר אינם מגיעים אליהם נשארו מלאים (${(left / 1000).toFixed(2)} סמ״ק), כדי שלא תיכלא בהם אבקה.`);
+    }
     const result = solid.subtract(cavity);
     cavity = null;
     try {
@@ -228,6 +349,23 @@ export function lightenPart(kernel: GeometryKernel, mesh: MeshData, settings: Li
         throw new LightenError("הריקון נכשל בחישוב הגאומטרי. נסו ערכים אחרים.");
       }
       const out = result.toMeshData();
+      const triangles = out.indices.length / 3;
+      const limit = settings.maxResultTriangles ?? MAX_RESULT_TRIANGLES;
+      if (triangles > limit) {
+        const millions = (v: number): string => (v / 1_000_000).toFixed(1);
+        throw new LightenError(
+          lattice
+            ? `השריג לא נוצר: התוצאה היא ${millions(triangles)} מיליון משולשים, יותר מ-${millions(limit)} מיליון שהבדיקה, הקינון ותוכנת המכונה מסוגלים לעבד. הגדילו את גודל התא (עכשיו ${lattice.cellMm} מ״מ) או את דופן התא, או בחרו ריקון בלי שריג.`
+            : `החלק לא רוקן: התוצאה היא ${millions(triangles)} מיליון משולשים, יותר מ-${millions(limit)} מיליון שהבדיקה, הקינון ותוכנת המכונה מסוגלים לעבד. הגדילו את עובי הדופן.`
+        );
+      }
+      if (lattice?.kind === "honeycomb") {
+        // The lattice must hang together with the shell: no loose islands.
+        const was = shellsOf(mesh), now = shellsOf(out);
+        if (now.bodies.length > was.bodies.length) {
+          throw new LightenError(`השריג לא נוצר: ${now.bodies.length - was.bodies.length} חלקי שריג נשארו מנותקים מהדופן. הגדילו את עובי דופן התא או הקטינו את חורי המעבר.`);
+        }
+      }
       const after = massProperties(out);
       return {
         mesh: out,
@@ -589,7 +727,7 @@ export function drillDrainHoles(
     const remaining = left.cavities.filter((c) => c.voxelCount >= 8).reduce((s, c) => s + c.volumeMm3, 0);
     if (remaining > 0) {
       warningsHe.push(
-        `נשארו כ-${(remaining / 1000).toFixed(1)} סמ״ק של חלל סגור שהחורים לא הגיעו אליו. הוסיפו חורים או הגדילו את הקוטר.`
+        `נשארו כ-${remaining < 100 ? `${Math.max(1, Math.round(remaining))} ממ״ק` : `${(remaining / 1000).toFixed(1)} סמ״ק`} של חלל סגור שהחורים לא הגיעו אליו${remaining < 100 ? " (כיסים זעירים בקצה השריג או הדופן)" : ""}. הוסיפו חורים או הגדילו את הקוטר.`
       );
     }
     return { mesh: out, holes, remainingTrappedMm3: remaining, warningsHe };

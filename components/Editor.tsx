@@ -93,6 +93,13 @@ import { EditorProvider, useEditor } from "@/components/editor/store";
 import { LayerListPanel } from "@/components/editor/LayerListPanel";
 import { PropertiesPanel } from "@/components/editor/PropertiesPanel";
 import { ToolsPanel } from "@/components/editor/ToolsPanel";
+import { DrawingDialog } from "@/components/editor/DrawingDialog";
+import { MechanicalDesignPanel } from "@/components/editor/mech/MechanicalDesignPanel";
+import { publishMechPick } from "@/components/editor/mech/pickBus";
+import { usePickMarkers } from "@/components/editor/mech/pickMarkers";
+import { isConstraintSketchLayer } from "@/lib/sketch/sketchLayer";
+import { sketchPolylines } from "@/lib/sketch/sketchOutline";
+import { deleteParameter, parameterNameProblem, parameterUsage, renameParameter } from "@/lib/sketch/parameterEdit";
 import { AnalysisPanel } from "@/components/editor/AnalysisPanel";
 import { InspectPanel } from "@/components/editor/InspectPanel";
 import { CreatePanel } from "@/components/editor/CreatePanel";
@@ -100,6 +107,9 @@ import { SubObjectPanel } from "@/components/editor/SubObjectPanel";
 import { CalibrationPanel, CustomPrinterPanel } from "@/components/editor/CalibrationPanel";
 import { JobProgressOverlay } from "@/components/editor/JobProgressOverlay";
 import { EditorHeader } from "@/components/editor/EditorHeader";
+import { SketchModeHost } from "@/components/editor/sketch/SketchModeHost";
+import { TimelineSection } from "@/components/editor/sketch/TimelinePanel";
+import { ConfigurationsPanel } from "@/components/editor/sketch/ConfigurationsPanel";
 import {
   HistoryPanel,
   MemoryPanel,
@@ -227,6 +237,7 @@ function EditorInner() {
   const [interference, setInterference] = useState<InterferenceReport | null>(null);
 
   const [editingModifierId, setEditingModifierId] = useState<string | null>(null);
+  const [drawingOpen, setDrawingOpen] = useState(false);
 
   // Sub-object tool settings.
   const [pushPullMm, setPushPullMm] = useState(DEFAULT_PUSH_PULL_MM);
@@ -575,13 +586,37 @@ function EditorInner() {
     [doc, applyDocument]
   );
 
+  const handleParameterRename = useCallback(
+    (index: number, name: string): string | null => {
+      const current = doc.parameters?.[index];
+      if (!current) return null;
+      const problem = parameterNameProblem(doc, name, index);
+      if (problem) return problem;
+      applyDocument(renameParameter(doc, current.name, name.trim()), "שינוי שם פרמטר");
+      return null;
+    },
+    [doc, applyDocument]
+  );
+
+  const handleParameterDelete = useCallback(
+    (index: number) => {
+      const current = doc.parameters?.[index];
+      if (current) applyDocument(deleteParameter(doc, current.name), `מחיקת הפרמטר ${current.name}`);
+    },
+    [doc, applyDocument]
+  );
+
   const singleSelectedLayerForModifiers = selectedLayers.length === 1 ? selectedLayers[0] : null;
 
   const handleModifiersChange = useCallback(
-    (modifiers: Modifier[]) => {
+    (modifiers: Modifier[], bindings?: Record<string, string>) => {
       const layer = singleSelectedLayerForModifiers;
       if (!layer) return;
-      updateLayer(layer.id, { modifiers } as Partial<DesignLayer>, "עדכון מודיפיירים");
+      updateLayer(
+        layer.id,
+        (bindings ? { modifiers, bindings } : { modifiers }) as Partial<DesignLayer>,
+        "עדכון מודיפיירים"
+      );
     },
     [singleSelectedLayerForModifiers, updateLayer]
   );
@@ -941,13 +976,22 @@ function EditorInner() {
     ? { min: selectedParts[0].stats.bounds.min.z, max: selectedParts[0].stats.bounds.max.z }
     : null;
 
+  const pickMarkers = usePickMarkers();
+  // A dimensioned sketch has no body: show its outline while it is selected.
+  const sketchReferenceLines = useMemo(
+    () => selectedLayers.filter(isConstraintSketchLayer).flatMap((layer) => sketchPolylines(layer)),
+    [selectedLayers]
+  );
+
   const totalDims = useMemo(() => {
     const bounds = unionBounds(build.parts.map((p) => p.stats.bounds));
     return bounds ? boundsSize(bounds) : null;
   }, [build.parts]);
 
   return (
-    <div className="flex h-dvh flex-col bg-slate-100">
+    // Below the desktop breakpoint every text field is 16 px: a smaller one
+    // makes a phone browser zoom the page when the field is focused.
+    <div className="flex h-dvh flex-col bg-slate-100 max-lg:[&_input]:!text-base max-lg:[&_select]:!text-base max-lg:[&_textarea]:!text-base">
       <EditorHeader
         document={doc}
         canUndo={canUndo}
@@ -963,6 +1007,7 @@ function EditorInner() {
         onOpenLibrary={() => dialogs.open("library")}
         onOpenShortcuts={() => dialogs.open("shortcuts")}
         onShareLink={handleShareLink}
+        onOpenDrawing={() => setDrawingOpen(true)}
         onOpenExport={() => dialogs.open("export")}
       />
 
@@ -1061,6 +1106,8 @@ function EditorInner() {
             />
           </Section>
 
+          <TimelineSection issues={build.buildResult?.issues ?? []} building={build.status === "building"} />
+
           {singleSelectedLayer && (
             <Section title={`מאפיינים — ${singleSelectedLayer.name}`}>
               <PropertiesPanel
@@ -1138,6 +1185,7 @@ function EditorInner() {
               }
               partCount={build.parts.length}
             />
+            <MechanicalDesignPanel parts={build.parts} issues={build.buildResult?.issues ?? []} jobs={jobs} onOpenDrawing={() => setDrawingOpen(true)} onEditModifier={setEditingModifierId} />
           </Section>
 
           {singleSelectedLayerForModifiers && (
@@ -1173,10 +1221,14 @@ function EditorInner() {
               resolved={parameterTable.values}
               errors={parameterTable.errors}
               onChange={handleParametersChange}
+              usageOf={(name) => parameterUsage(doc, name)}
+              onRename={handleParameterRename}
+              onDelete={handleParameterDelete}
             />
+            <ConfigurationsPanel />
           </Section>
 
-          <Section title="היסטוריה">
+          <Section title="היסטוריית ביטולים">
             <HistoryPanel history={state.history} onJump={handleHistoryJump} />
             <div className="mt-2 border-t border-slate-200 pt-2">
               <MemoryPanel stats={memoryStats} onCollect={handleCollectGarbage} />
@@ -1285,6 +1337,8 @@ function EditorInner() {
             action={{ labelHe: "הורד קובץ עיצוב", onClick: handleDownloadDesign }}
           >
           <SceneView
+            referenceLines={sketchReferenceLines}
+            pickMarkers={pickMarkers}
             document={doc}
             parts={build.parts}
             selection={selection}
@@ -1306,7 +1360,7 @@ function EditorInner() {
               })
             }
             onCommitTransform={commitTransform}
-            onSurfacePick={handleSurfacePick}
+            onSurfacePick={state.ui.tool === "opPick" ? publishMechPick : handleSurfacePick}
             onAddMeasurement={handleAddMeasurement}
             focusTarget={focusTarget}
             viewPreset={viewPreset}
@@ -1365,6 +1419,9 @@ function EditorInner() {
           )}
         </section>
       </main>
+
+      {/* Sketch mode (WP-E1): a full-screen workspace, opened from its own store. */}
+      <SketchModeHost />
 
       {/* Dialogs */}
       <MessageDialog message={message} onClose={() => setMessage(null)} />
@@ -1466,6 +1523,7 @@ function EditorInner() {
         onApprove={cloudImport.approveConsent}
         onCancel={cloudImport.declineConsent}
       />
+      <DrawingDialog open={drawingOpen} onClose={() => setDrawingOpen(false)} parts={build.parts} designName={build.parts[0]?.nameHe ?? "part"} />
       <ExportDialog
         open={dialogs.isOpen("export")}
         document={doc}
@@ -1553,12 +1611,15 @@ function EditorInner() {
             (m) => m.id === editingModifierId
           ) ?? null
         }
+        bindings={singleSelectedLayerForModifiers?.bindings}
+        parameters={parameterTable.values}
         onClose={() => setEditingModifierId(null)}
-        onChange={(next) =>
+        onChange={(next, bindings) =>
           handleModifiersChange(
             (singleSelectedLayerForModifiers?.modifiers ?? []).map((m) =>
               m.id === next.id ? next : m
-            )
+            ),
+            bindings
           )
         }
       />
