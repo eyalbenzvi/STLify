@@ -64,9 +64,22 @@ import { CostEstimateCard, ExportPanel } from "./prep/ExportPanel";
 import { FindingsList } from "./prep/FindingsList";
 import { LightenCard } from "./prep/LightenCard";
 import { overlayColors } from "./prep/overlayColors";
+import { RepairWizard } from "./prep/RepairWizard";
 import { RulesEditor } from "./prep/RulesEditor";
 import { StrengthPanel } from "./prep/StrengthPanel";
-import { g1, grams, machine, type HistoryEntry, type HoleSpec, type Message, type Overlay, type PrepSession, type StepId } from "./prep/shared";
+import {
+  g1,
+  grams,
+  machine,
+  type GeometryApproval,
+  type HistoryEntry,
+  type HoleSpec,
+  type Message,
+  type Overlay,
+  type PrepSession,
+  type StepId,
+  type ViewerPreview,
+} from "./prep/shared";
 
 let holeId = 1;
 
@@ -113,6 +126,12 @@ export function PrepModule() {
   const [ruleEdits, setRuleEdits] = useState<Record<string, Partial<MjfDesignRules>>>({});
   const ruleEditsRef = useRef<Record<string, Partial<MjfDesignRules>>>({});
   const [rulesOpen, setRulesOpen] = useState(false);
+  /** The repair wizard is a sub-view of the check step. */
+  const [repairOpen, setRepairOpen] = useState(false);
+  /** A proposal shown in the viewer instead of the part (nothing is changed yet). */
+  const [preview, setPreview] = useState<ViewerPreview | null>(null);
+  /** Gate G1b: the pricer's sign-off on changes to the customer's geometry. */
+  const [approval, setApproval] = useState<GeometryApproval | null>(null);
   /** Where the camera was last sent (a finding's occurrence). */
   const [focus, setFocus] = useState<{ point: { x: number; y: number; z: number }; key: number } | null>(null);
 
@@ -164,6 +183,8 @@ export function PrepModule() {
     // A note about one step makes no sense on another.
     setMessage((m) => (m && m.tone === "error" ? m : null));
     setPicking(false);
+    setPreview(null);
+    if (next !== "check") setRepairOpen(false);
     if (next !== "strength" && (overlay === "stress" || overlay === "regions")) setOverlay("none");
   };
 
@@ -257,6 +278,9 @@ export function PrepModule() {
       setHistory([]);
       resetDrain();
       setUpChoice(-1);
+      setRepairOpen(false);
+      setPreview(null);
+      setApproval(null);
       setFrameKey(String(Date.now()));
       setStepRaw("check");
       const r = await runCheck(mm, material_ ?? materialId);
@@ -301,6 +325,7 @@ export function PrepModule() {
       setDrainBase(saved.drainBase ?? null);
       setDrainDirty(saved.drainDirty ?? false);
       setUpChoice(saved.upChoice ?? -1);
+      setApproval(saved.approval ?? null);
       if (saved.materialId) setMaterialId(saved.materialId);
       setFrameKey(String(Date.now()));
       // Results of the strength step are not kept; it reopens on the check.
@@ -327,13 +352,13 @@ export function PrepModule() {
     const save = (): void => {
       pendingSession.current = null;
       void storeSet(PREP_SESSION_KEY, {
-        name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId,
+        name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId, approval,
       } satisfies PrepSession);
     };
     pendingSession.current = save;
     const timer = setTimeout(save, 700);
     return () => clearTimeout(timer);
-  }, [sessionReady, busy, name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId]);
+  }, [sessionReady, busy, name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId, approval]);
   useEffect(() => {
     const flush = (): void => {
       if (document.visibilityState === "hidden") pendingSession.current?.();
@@ -390,16 +415,19 @@ export function PrepModule() {
       labelHe: string,
       next: MeshData,
       note?: (report: PartReport | null) => Message,
-      options: { replaceLast?: boolean; keepDrain?: boolean; reframe?: boolean } = {}
+      options: { replaceLast?: boolean; keepDrain?: boolean; reframe?: boolean; customerChangeHe?: string } = {}
     ) => {
       setMesh(next);
+      setPreview(null);
+      // A new shape is a new thing to approve.
+      setApproval(null);
       clearStrength();
       setOverlay("none");
       // Planned and drilled holes belong to the previous geometry.
       if (!options.keepDrain) resetDrain();
       if (options.reframe) setFrameKey(String(Date.now()));
       const r = await runCheck(next, materialId);
-      const entry = { labelHe, mesh: next, volumeMm3: r?.mass.volumeMm3 ?? 0 };
+      const entry: HistoryEntry = { labelHe, mesh: next, volumeMm3: r?.mass.volumeMm3 ?? 0, customerChangeHe: options.customerChangeHe };
       setHistory((h) => (options.replaceLast ? [...h.slice(0, -1), entry] : [...h, entry]));
       // The note is written AFTER the re-check, so it can only claim what
       // the new geometry actually shows.
@@ -413,6 +441,8 @@ export function PrepModule() {
     const previous = history[history.length - 2];
     setHistory((h) => h.slice(0, -1));
     setMesh(previous.mesh);
+    setPreview(null);
+    setApproval(null);
     clearStrength();
     setOverlay("none");
     resetDrain();
@@ -420,14 +450,6 @@ export function PrepModule() {
     await runCheck(previous.mesh, materialId);
     setMessage({ tone: "info", text: "הפעולה האחרונה בוטלה." });
   }, [history, runCheck, materialId, resetDrain, clearStrength]);
-
-  const repair = async (): Promise<void> => {
-    if (!mesh) return;
-    const r = await run("מתקן את הרשת", (o) => runMjfJob("repair", { mesh }, o));
-    if (!r) return;
-    if (r.succeeded && r.mesh) await commit("תיקון רשת", r.mesh, () => ({ tone: "ok", text: r.messageHe }));
-    else setMessage({ tone: "error", text: r.messageHe || "התיקון האוטומטי לא הצליח לסגור את הרשת." });
-  };
 
   const lighten = async (): Promise<void> => {
     if (!mesh) return;
@@ -449,7 +471,7 @@ export function PrepModule() {
           extra,
         action: trapped ? "drain" : undefined,
       };
-    });
+    }, { customerChangeHe: `${mode === "lattice" ? "שריג פנימי" : "ריקון"}, דופן ${shellMm} מ״מ: נחסכו ${saved}% מהחומר` });
   };
 
   const solveTarget = async (): Promise<void> => {
@@ -541,7 +563,7 @@ export function PrepModule() {
           ? r.warningsHe.join(" ")
           : `${HE.holes(r.holes.length)} קדוחים בחלק, ולא נשאר חלל סגור. אפשר עדיין לשנות או להסיר כל חור.`,
       }),
-      { replaceLast: wasDrilled, keepDrain: true }
+      { replaceLast: wasDrilled, keepDrain: true, customerChangeHe: `${r.holes.length} חורי ניקוז נקדחו בחלק` }
     );
   };
 
@@ -573,10 +595,18 @@ export function PrepModule() {
     await commit(`סיבוב: ${labelHe}`, rotated, () => ({ tone: "ok", text: "החלק סובב. בטבלת הקינון בחרו ״סיבוב אופקי בלבד״ או ״נעול״ כדי שהכיוון הזה יישמר." }), { reframe: true });
   };
 
+  /** Changes to the customer's geometry made here, and their sign-off as one line. */
+  const customerChanges = history.flatMap((h) => (h.customerChangeHe ? [h.customerChangeHe] : []));
+  const approved = customerChanges.length === 0 || (!!approval && approval.initials.trim().length >= 2 && approval.reference.trim().length >= 2);
+  const approvalHe =
+    customerChanges.length > 0 && approval && approved
+      ? `שונה: ${customerChanges.join("; ")}. אושר ע״י ${approval.initials}, אסמכתה ${approval.reference}`
+      : undefined;
+
   /** Hand the part back to the nesting list it came from. */
   const saveToNest = async (): Promise<void> => {
-    if (!mesh || !origin) return;
-    const ok = await storeSet(PREP_RETURN_KEY, { partId: origin.partId, name: origin.name, mesh });
+    if (!mesh || !origin || !approved) return;
+    const ok = await storeSet(PREP_RETURN_KEY, { partId: origin.partId, name: origin.name, mesh, geometryApproval: approvalHe });
     if (ok) {
       // Saved: nothing is lost by leaving, so do not ask.
       setHistory((h) => h.slice(-1));
@@ -614,7 +644,7 @@ export function PrepModule() {
       text:
         `${what}: מ-${r.beforeMm.toFixed(2)} ל-${r.afterMm.toFixed(2)} מ״מ במקום הקיצוני, הזזה של עד ${r.maxOffsetMm.toFixed(2)} מ״מ לכל משטח, על ${r.changedAreaMm2.toFixed(0)} ממ״ר. שאר החלק לא השתנה.` +
         (reached ? "" : " נשארו אזורים מתחת לסף שהתיקון האוטומטי לא הצליח להביא אליו; בדקו אותם בסימון על החלק."),
-    }));
+    }), { customerChangeHe: `${kind === "thicken" ? "עיבוי דפנות" : "הרחבת מרווחים"} ל-${targetMm} מ״מ: הזזה של עד ${r.maxOffsetMm.toFixed(2)} מ״מ על ${r.changedAreaMm2.toFixed(0)} ממ״ר` });
   };
 
   /** Change one threshold (or reset them all) for this material, and check again. */
@@ -660,7 +690,9 @@ export function PrepModule() {
       setMessage({ tone: "error", text: `${kind === "enlargeHoles" ? "החורים לא הוגדלו" : "הגופים לא אוחדו"}: ${r.refusedHe} החלק נשאר כפי שהיה.` });
       return;
     }
-    await commit(kind === "enlargeHoles" ? `הגדלת חורים ל-${f.fixTargetMm} מ״מ` : "איחוד גופים", r.mesh, () => ({ tone: "ok", text: r.messageHe }));
+    await commit(kind === "enlargeHoles" ? `הגדלת חורים ל-${f.fixTargetMm} מ״מ` : "איחוד גופים", r.mesh, () => ({ tone: "ok", text: r.messageHe }), {
+      customerChangeHe: kind === "enlargeHoles" ? r.messageHe : undefined,
+    });
   };
 
   /** Turn the part to the diagonal orientation in which it fits the chamber. */
@@ -730,7 +762,8 @@ export function PrepModule() {
       orderRef: "",
       check: "pending",
     };
-    const ok = await storeSet(NEST_POOL_KEY, { ...(saved ?? {}), pool: [...(saved?.pool ?? []), row] });
+    // The sign-off travels with the row (the nesting list does not show it yet).
+    const ok = await storeSet(NEST_POOL_KEY, { ...(saved ?? {}), pool: [...(saved?.pool ?? []), approvalHe ? { ...row, geometryApproval: approvalHe } : row] });
     if (ok) {
       setHistory((h) => h.slice(-1));
       setTimeout(() => (window.location.href = "/mjf-nest"), 0);
@@ -857,8 +890,10 @@ export function PrepModule() {
     </Notice>
   );
   const applyFix = (f: Finding): void => {
-    if (f.fix === "repair") void repair();
-    else if (f.fix === "thicken" || f.fix === "widenGap") void reshapeTo(f.fix, f.fixTargetMm ?? 1);
+    if (f.fix === "repair") {
+      setOverlay("none");
+      setRepairOpen(true);
+    } else if (f.fix === "thicken" || f.fix === "widenGap") void reshapeTo(f.fix, f.fixTargetMm ?? 1);
     else if (f.fix === "rotateToFit" && f.fixRotation) void rotateBy(f.fixRotation);
     else if (f.fix === "reorient" && f.fixRotation)
       void rotateBy(f.fixRotation, "סיבוב נגד מדרגות שכבה", "החלק סובב. בטבלת הקינון בחרו ״סיבוב אופקי בלבד״ או ״נעול״ כדי שהכיוון הזה יישמר.");
@@ -929,6 +964,27 @@ export function PrepModule() {
           </div>
         </div>
       </div>
+    );
+  } else if (step === "check" && repairOpen && mesh) {
+    panel = (
+      <RepairWizard
+        mesh={mesh}
+        sizeMm={report?.mass.sizeMm ?? { x: 100, y: 100, z: 100 }}
+        busy={busy}
+        status={
+          <>
+            {progress}
+            {note}
+          </>
+        }
+        onDiagnose={(target) => run("מאבחן את הרשת", (o) => runMjfJob("diagnose", { mesh: target }, o))}
+        onStage={(target, stage) => run(stage === "standard" ? "מתקן את הרשת" : "סוגר חורים", (o) => runMjfJob("repairStage", { mesh: target, stage }, o))}
+        onWrap={(target, voxelMm) => run("בונה מעטפת", (o) => runMjfJob("shrinkWrap", { mesh: target, voxelMm }, o))}
+        onCommit={(labelHe, next, noteHe, customerChangeHe) => commit(labelHe, next, () => ({ tone: "ok", text: noteHe }), { customerChangeHe })}
+        onPreview={setPreview}
+        onFocus={(point) => setFocus((f) => ({ point, key: (f?.key ?? 0) + 1 }))}
+        onBack={() => setRepairOpen(false)}
+      />
     );
   } else if (step === "check") {
     const clean = !!report && report.printable && report.warnCount === 0;
@@ -1190,6 +1246,9 @@ export function PrepModule() {
         afterGrams={weight}
         changesHe={history.length > 1 ? history.slice(1).map((h) => h.labelHe).join(", ") : "ללא שינוי"}
         costCard={estimate && <CostEstimateCard estimate={estimate} rates={rates} onRatesChange={setRates} />}
+        customerChanges={customerChanges}
+        approval={approval}
+        onApprovalChange={setApproval}
         fromNest={!!origin}
         onSaveToNest={() => void saveToNest()}
         nestQuantity={nestQuantity}
@@ -1222,9 +1281,9 @@ export function PrepModule() {
             <button
               type="button"
               onClick={() => void saveToNest()}
-              disabled={!mesh || busy}
+              disabled={!mesh || busy || !approved}
               data-testid="prep-save-to-nest-header"
-              title={`החלק נפתח מרשימת הקינון: ${origin.name}`}
+              title={approved ? `החלק נפתח מרשימת הקינון: ${origin.name}` : "החלק שונה: נדרש אישור בשלב הייצוא לפני השמירה לרשימה"}
               className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:bg-slate-300"
             >
               שמור וחזור לקינון
@@ -1256,15 +1315,18 @@ export function PrepModule() {
           <>
             <MjfViewer
               chamberMm={machine.buildVolumeMm}
-              part={{ mesh, triangleColors }}
+              part={preview ? { mesh: preview.mesh, triangleColors: preview.triangleColors } : { mesh, triangleColors }}
               frame="part"
               frameKey={frameKey}
               showAxes
               markers={step === "improve" ? markers : undefined}
               partChildren={
-                focus && report ? (
-                  <CameraFocus point={focus.point} focusKey={focus.key} distanceMm={Math.max(12, Math.max(report.mass.sizeMm.x, report.mass.sizeMm.y, report.mass.sizeMm.z) * 0.45)} />
-                ) : undefined
+                <>
+                  {focus && report && (
+                    <CameraFocus point={focus.point} focusKey={focus.key} distanceMm={Math.max(12, Math.max(report.mass.sizeMm.x, report.mass.sizeMm.y, report.mass.sizeMm.z) * 0.45)} />
+                  )}
+                  {preview?.extra}
+                </>
               }
               onPick={
                 picking && step === "improve"
@@ -1275,7 +1337,12 @@ export function PrepModule() {
                   : undefined
               }
             />
-            {overlay !== "none" && (
+            {preview?.legendHe && (
+              <div className="pointer-events-none absolute bottom-3 start-3 rounded-md bg-white/90 px-3 py-2 text-xs shadow" data-testid="prep-legend">
+                {preview.legendHe}
+              </div>
+            )}
+            {!preview && overlay !== "none" && (
               <div className="pointer-events-none absolute bottom-3 start-3 rounded-md bg-white/90 px-3 py-2 text-xs shadow" data-testid="prep-legend">
                 {overlay === "thin" && "אדום: דק מדי · כתום: דק · אפור: תקין"}
                 {overlay === "thick" && "כתום עד אדום: אזור עבה מדי · אפור: תקין"}

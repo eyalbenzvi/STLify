@@ -30,9 +30,11 @@ import {
 import { cleanMeshQuality, type CleanResult } from "../meshQuality";
 import { separateBodies, splitToFitChamber, type PiecesResult } from "../partFixes";
 import { getMjfMachine, getMjfMaterial, type MjfDesignRules } from "../profiles";
+import { closeHoles, diagnoseForRepair, standardRepair, type RepairDiagnosis } from "../repairWizard";
 import { thickenWalls, widenGaps, type ReshapeResult } from "../reshape";
+import { shrinkWrap, type ShrinkWrapResult } from "../shrinkWrap";
 import { enlargeHoles, exactOverlapMm3, unionBodies, type RuleFixResult } from "../ruleFixes";
-import type { MjfJobHandlers } from "./context";
+import { MjfJobCancelled, type MjfJobHandlers } from "./context";
 
 export interface PrepJobMap {
   check: {
@@ -44,6 +46,18 @@ export interface PrepJobMap {
     input: { mesh: MeshData; allowRebuild?: boolean; fillHoles?: boolean };
     output: { succeeded: boolean; mesh: MeshData | null; messageHe: string; stages: RepairStageReport[] };
   };
+  /** F-04: what is wrong with the mesh, in numbers. */
+  diagnose: { input: { mesh: MeshData }; output: RepairDiagnosis };
+  /**
+   * F-04: one stage of the repair wizard. Neither stage rebuilds the
+   * surface; the mesh reached is returned even when it is not yet sound.
+   */
+  repairStage: {
+    input: { mesh: MeshData; stage: "standard" | "holes" };
+    output: { mesh: MeshData; changed: boolean; notesHe: string[]; diagnosis: RepairDiagnosis };
+  };
+  /** F-03: a PROPOSAL for a new surface around the mesh. Never applied here. */
+  shrinkWrap: { input: { mesh: MeshData; voxelMm: number }; output: ShrinkWrapResult };
   /** F-31: weld near-coincident vertices and flip flat triangles. */
   cleanMesh: { input: { mesh: MeshData; shortEdgeMm: number; sliverAspectRatio: number }; output: CleanResult };
   /** F-32: drill small holes out to the minimum diameter. */
@@ -103,6 +117,33 @@ export const prepHandlers: MjfJobHandlers<PrepJobMap> = {
     return checkPart(input.mesh, getMjfMachine(input.machineId), getMjfMaterial(input.materialId), input.rules, {
       onProgress: ctx.onProgress,
       exactOverlap: kernel ? (a, b) => exactOverlapMm3(kernel, a, b) : undefined,
+    });
+  },
+
+  async diagnose(input, ctx) {
+    ctx.onProgress(0.2, "מאבחן את הרשת");
+    return diagnoseForRepair(input.mesh, await getGeometryKernel().catch(() => null));
+  },
+
+  async repairStage(input, ctx) {
+    ctx.onProgress(0.2, input.stage === "standard" ? "מתקן את הרשת" : "סוגר חורים");
+    const result = input.stage === "standard" ? standardRepair(input.mesh) : closeHoles(input.mesh);
+    await ctx.checkpoint();
+    ctx.onProgress(0.7, "מאבחן את התוצאה");
+    const diagnosis = diagnoseForRepair(result.mesh, await getGeometryKernel().catch(() => null));
+    return { mesh: result.mesh, changed: result.changed, notesHe: result.notesHe, diagnosis };
+  },
+
+  async shrinkWrap(input, ctx) {
+    ctx.onProgress(0.02, "טוען את ליבת הגאומטריה");
+    const kernel = await getGeometryKernel();
+    return shrinkWrap(kernel, input.mesh, {
+      voxelMm: input.voxelMm,
+      onProgress: ctx.onProgress,
+      checkpoint: async () => {
+        await ctx.checkpoint();
+        if (ctx.isCancelled()) throw new MjfJobCancelled();
+      },
     });
   },
 

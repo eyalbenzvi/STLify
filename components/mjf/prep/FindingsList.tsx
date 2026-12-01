@@ -52,7 +52,7 @@ export function FindingsList({ findings, busy, overlay, onApplyFix, onOverlayCha
         )}
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {actionLabel && (
-            <SecondaryButton onClick={() => onApplyFix(f)} disabled={busy} testId={`prep-fix-${f.id}`}>
+            <SecondaryButton onClick={() => onApplyFix(f)} disabled={busy} testId={f.fix === "repair" ? "prep-repair-open" : `prep-fix-${f.id}`}>
               {actionLabel}
             </SecondaryButton>
           )}
