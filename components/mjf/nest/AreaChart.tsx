@@ -33,7 +33,7 @@ export function AreaChart({ area, stepMm, chamberArea, cursorMm, limitPct }: { a
   const label = `שטח מותך לפי גובה; שיא ${peakPct.toFixed(0)}% בגובה ${(maxAt * stepMm).toFixed(0)} מ״מ${limit !== null ? `; סף ${limitPct}%` : ""}`;
   return (
     <figure className="m-0" data-testid="nest-area-chart">
-      <svg viewBox={`0 0 ${w} ${h}`} width="100%" role="img" aria-label={label}>
+      <svg viewBox={`0 0 ${w} ${h}`} width="100%" role="img" aria-label={label} style={{ direction: "ltr" }}>
         <defs>
           <pattern id="heat-stripes" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <rect width="6" height="6" fill="#fed7aa" />
@@ -64,7 +64,7 @@ export function AreaChart({ area, stepMm, chamberArea, cursorMm, limitPct }: { a
       <figcaption className="flex justify-between gap-2 text-xs text-slate-500" dir="ltr">
         <span>0</span>
         <span dir="rtl">שטח מותך לפי גובה · שיא {peakPct.toFixed(0)}% משטח התא</span>
-        <span>{top.toFixed(0)} mm</span>
+        <span dir="rtl">{top.toFixed(0)} מ״מ</span>
       </figcaption>
     </figure>
   );

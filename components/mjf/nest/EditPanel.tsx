@@ -9,7 +9,7 @@
  * position, Esc cancels the move.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { editKey } from "@/lib/nesting/editSession";
 import { JobProgress, Notice, PrimaryButton, SecondaryButton } from "../ModuleShell";
 import type { BuildEditor } from "./useBuildEditor";
@@ -73,6 +73,15 @@ export function EditPanel({ editor, buildNumber, nameOf, colorOf, onSave, onExit
   useEffect(() => {
     root.current?.focus();
   }, []);
+  // The shortcuts are heard by this panel. A button that was pressed and
+  // then disabled or removed (rotate, "yes, remove") and a click in the view
+  // leave the focus on nothing; it comes back here.
+  const selectedCount = records.length;
+  useLayoutEffect(() => {
+    if (busy) return;
+    const active = document.activeElement as (HTMLElement & { disabled?: boolean }) | null;
+    if (!active || active === document.body || active.disabled || !active.isConnected) root.current?.focus();
+  }, [busy, selected, selectedCount, confirmRemove]);
   // A typed position is a decision: it is checked and kept (or refused) at
   // once, without a second Enter. The live check arrives one render after
   // the field's commit, so the confirmation waits for it here.
@@ -160,7 +169,7 @@ export function EditPanel({ editor, buildNumber, nameOf, colorOf, onSave, onExit
                   className={`flex w-full items-center gap-2 rounded px-2 py-1 text-start hover:bg-slate-100 ${key === selected ? "bg-blue-50 ring-1 ring-blue-400" : ""}`}
                 >
                   <span className="h-3 w-3 flex-none rounded-sm" style={{ background: colorOf(r.partId) }} />
-                  <span className="min-w-0 flex-1 truncate" dir="ltr">
+                  <span className="min-w-0 flex-1 truncate" dir="auto">
                     {nameOf(r.partId)} #{r.instance + 1}
                   </span>
                   {r.locked && <span className="flex-none text-xs text-slate-600">🔒 נעול</span>}
@@ -173,7 +182,7 @@ export function EditPanel({ editor, buildNumber, nameOf, colorOf, onSave, onExit
 
       {record && at ? (
         <div className="flex flex-col gap-3 rounded-md border border-slate-200 p-3" data-testid="nest-edit-selected">
-          <p className="truncate text-sm font-bold" dir="ltr">
+          <p className="truncate text-sm font-bold" dir="auto">
             {nameOf(record.partId)} #{record.instance + 1}
           </p>
           <div className="grid grid-cols-3 gap-2">

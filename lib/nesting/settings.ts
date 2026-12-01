@@ -140,7 +140,9 @@ export const DEFAULT_NEST_SETTINGS: MjfNestSettings = {
   zones: [],
   heatAreaWarnPct: 30,
   heatJumpWarnPct: 10,
-  heatLocalWarnPct: 60,
+  // Off unless asked for: one solid part wider than the window fills it
+  // alone (measured 94–99% on the sample parts, in builds 1% full).
+  heatLocalWarnPct: 100,
   heatLocalWindowMm: 50,
   heatEnforce: false,
   diagonalMode: "blocked",

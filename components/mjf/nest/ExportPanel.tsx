@@ -184,7 +184,7 @@ export function ExportPanel(props: ExportPanelProps) {
       </SecondaryButton>
       {exportedCount > 0 && (
         <Notice tone="ok" testId="nest-exported">
-          {exportedCount === 1 ? "העוגה ירדה." : `${exportedCount} עוגות ירדו.`} אם הן נשלחות להדפסה:{" "}
+          {exportedCount === 1 ? "העוגה ירדה. אם היא נשלחת להדפסה:" : `${exportedCount} עוגות ירדו. אם הן נשלחות להדפסה:`}{" "}
           <button type="button" className="font-bold underline" data-testid="nest-remove-exported" onClick={onRemoveExported}>
             השאר ברשימה רק את מה שעוד לא הודפס
           </button>

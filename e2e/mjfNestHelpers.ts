@@ -33,6 +33,12 @@ export async function openWithParts(page: Page, files: string[], quantities: num
   await resetStore(page);
   await page.goto("/mjf-nest", { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("nest-file-input")).toBeAttached();
+  // The server-rendered field exists before the page listens to it; files
+  // chosen in that gap are dropped (seen when the machine is busy).
+  await page.waitForFunction(() => {
+    const input = document.querySelector('[data-testid="nest-file-input"]');
+    return !!input && Object.keys(input).some((k) => k.startsWith("__reactProps"));
+  });
   await page.getByTestId("nest-file-input").setInputFiles(files.map(sample));
   const rows = page.getByTestId("nest-row");
   await expect(rows).toHaveCount(files.length);

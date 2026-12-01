@@ -370,7 +370,7 @@ export function useBuildEditor(options: BuildEditorOptions): BuildEditor {
       const back = edited.removed.length;
       setNote(
         back === 0
-          ? { tone: "ok", text: `${loose} חלקים שובצו מחדש סביב ${locked} נעולים.` }
+          ? { tone: "ok", text: `${loose} חלקים שובצו מחדש סביב ${locked === 1 ? "חלק נעול אחד" : `${locked} נעולים`}.` }
           : { tone: "warn", text: `${loose - back} מתוך ${loose} שובצו מחדש. ${back} חזרו לתור: אין להם מקום סביב החלקים הנעולים.` }
       );
     } catch (err) {

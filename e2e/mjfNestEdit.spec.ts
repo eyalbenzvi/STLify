@@ -172,7 +172,7 @@ test("re-nesting the rest keeps a locked part in place; removing returns a part 
   await expect(page.getByTestId("nest-edit-x")).toHaveValue("251", { timeout: 30_000 });
   await page.getByTestId("nest-edit-lock").check();
   await page.getByTestId("nest-edit-renest").click();
-  await expect(page.getByTestId("nest-edit-note")).toContainText("4 חלקים שובצו מחדש סביב 1 נעולים", { timeout: 60_000 });
+  await expect(page.getByTestId("nest-edit-note")).toContainText("4 חלקים שובצו מחדש סביב חלק נעול אחד", { timeout: 60_000 });
   await expect(page.getByTestId("nest-edit-list")).toContainText("נעול");
   await page.getByTestId("nest-edit-list").locator("button", { hasText: "נעול" }).click();
   await expect(page.getByTestId("nest-edit-x")).toHaveValue("251");

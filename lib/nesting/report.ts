@@ -59,7 +59,7 @@ function areaChart(build: BuildResult, chamberArea: number, limitPct?: number): 
       ? `<line x1="0" x2="${w}" y1="${(h - (limit / scale) * h).toFixed(1)}" y2="${(h - (limit / scale) * h).toFixed(1)}" stroke="#ea580c" stroke-width="1.2" stroke-dasharray="6 4"/>
 <text x="${w - 2}" y="${Math.max(10, h - (limit / scale) * h - 3).toFixed(1)}" font-size="10" text-anchor="end" fill="#c2410c">סף ${limitPct}%</text>`
       : "";
-  return `<svg viewBox="0 0 ${w} ${h + 18}" width="100%" role="img" aria-label="שטח חתך לפי גובה">
+  return `<svg viewBox="0 0 ${w} ${h + 18}" width="100%" role="img" direction="ltr" style="direction:ltr" aria-label="שטח חתך לפי גובה">
 <polygon points="0,${h} ${pts.join(" ")} ${w},${h}" fill="#bfdbfe" stroke="#2563eb" stroke-width="1"/>${limitLine}
 <text x="0" y="${h + 14}" font-size="10">תחתית</text><text x="${w}" y="${h + 14}" font-size="10" text-anchor="end">גובה ${n0(build.heightMm)} מ״מ</text>
 <text x="${w / 2}" y="${h + 14}" font-size="10" text-anchor="middle">שיא: ${n1((max / chamberArea) * 100)}% משטח התא</text></svg>`;
@@ -275,7 +275,7 @@ export function buildReportHtml(build: BuildResult, ctx: ReportContext): string 
   if ((build.zoneViolations ?? []).length > 0) warn.push(`${HE.parts(build.zoneViolations!.length)} חודרים לאזור אסור או שמור.`);
   const heat = build.heat;
   const heatLine = heat
-    ? `<p class="note">עומס חום (הערכה, לא נתון של HP): שכבה עמוסה ${n0(heat.peakPct)}% בגובה ${n0(heat.peakZMm)} מ״מ${heat.peakPct > settings.heatAreaWarnPct ? " ▲" : ""} · קפיצה מרבית ${n0(heat.jumpPct)}% בגובה ${n0(heat.jumpZMm)} מ״מ${heat.jumpPct > settings.heatJumpWarnPct ? " ▲" : ""} · ריכוז מקומי ${n0(heat.localPct)}% בחלון ${n0(heat.windowMm)} מ״מ, גובה ${n0(heat.localZMm)} מ״מ${heat.localPct > settings.heatLocalWarnPct ? " ▲" : ""}${settings.heatEnforce ? ` · הסף ${settings.heatAreaWarnPct}% נאכף בקינון` : ""}</p>`
+    ? `<p class="note">עומס חום (הערכה, לא נתון של HP): שכבה עמוסה ${n0(heat.peakPct)}% בגובה ${n0(heat.peakZMm)} מ״מ${heat.peakPct > settings.heatAreaWarnPct ? " ▲" : ""} · קפיצה מרבית ${n0(heat.jumpPct)}% בגובה ${n0(heat.jumpZMm)} מ״מ${heat.jumpPct > settings.heatJumpWarnPct ? " ▲" : ""} · ריכוז מקומי ${n0(heat.localPct)}% בחלון ${n0(heat.windowMm)} מ״מ, גובה ${n0(heat.localZMm)} מ״מ${settings.heatLocalWarnPct < 100 && heat.localPct > settings.heatLocalWarnPct ? " ▲" : ""}${settings.heatEnforce ? ` · הסף ${settings.heatAreaWarnPct}% נאכף בקינון` : ""}</p>`
     : "";
   const [mx0, mx1, my0, my1] = wallMargins(settings);
   const zones = settings.zones ?? [];
@@ -295,7 +295,7 @@ export function buildReportHtml(build: BuildResult, ctx: ReportContext): string 
       : `<p>עלות העוגה: ${money(cost.cost)} · מחיר כולל תוספת: ${money(cost.price)}</p>`;
   const blank = (label: string): string => `<div class="blank"><span>${label}</span><i></i></div>`;
 
-  return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>${esc(id)}</title>
+  return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(id)}</title>
 <style>
 body{font-family:system-ui,Arial,sans-serif;margin:24px;color:#0f172a;font-size:13px}
 h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:22px 0 8px;border-bottom:1px solid #cbd5e1;padding-bottom:4px}h3{font-size:13px;margin:0 0 6px}
@@ -310,8 +310,9 @@ table{border-collapse:collapse;width:100%}th,td{border:1px solid #cbd5e1;padding
 .olist{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 22px}.olist li{display:flex;align-items:center;gap:6px}
 .box{display:inline-block;width:14px;height:14px;border:1.5px solid #334155}
 @media print{body{margin:10mm}.band,.order{page-break-inside:avoid}}
+@media screen and (max-width:700px){body{margin:12px}table{display:block;overflow-x:auto;white-space:nowrap}.bandrow{flex-direction:column}.map{max-width:100%}.map svg{max-width:100%;height:auto}.plist{columns:1}.blank i{width:90px}}
 </style></head><body>
-<h1>${esc(ctx.title)} · ${esc(id)}</h1>
+<h1>${esc(ctx.title)} · <bdi dir="ltr">${esc(id)}</bdi></h1>
 <p class="note">${esc(machine.nameHe)} · ${esc(material.nameHe)}${ctx.dateHe ? " · " + esc(ctx.dateHe) : ""}</p>
 <div class="blanks">${blank("מפעיל")}${blank("אצוות אבקה / יחס רענון")}${blank("שעת התחלה")}${blank("שעת סיום")}${blank("אושר לפירוק")}</div>
 <div class="kpi">

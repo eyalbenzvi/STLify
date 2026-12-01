@@ -257,7 +257,7 @@ export function BuildDetails(props: BuildDetailsProps) {
           />
         </label>
         <details className="rounded-md border border-slate-200 p-3" open>
-          <summary className="cursor-pointer text-sm font-bold text-slate-700 max-lg:py-2.5">מה בעוגה הזו ({HE.parts(contents.length)} שונים)</summary>
+          <summary className="cursor-pointer text-sm font-bold text-slate-700 max-lg:py-2.5">מה בעוגה הזו ({contents.length === 1 ? "חלק אחד" : `${contents.length} חלקים שונים`})</summary>
           <ul className="mt-2 flex flex-col gap-1 text-sm" data-testid="nest-contents">
             {contents.map((c) => (
               <li key={c.partId} className="flex items-center gap-1">
@@ -269,7 +269,7 @@ export function BuildDetails(props: BuildDetailsProps) {
                   className={`flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1 text-start hover:bg-slate-100 max-lg:min-h-11 ${isolate === c.partId ? "bg-blue-50 ring-1 ring-blue-300" : ""}`}
                 >
                   <span className="h-3 w-3 flex-none rounded-sm" style={{ background: colorOf(c.partId) }} />
-                  <span className="min-w-0 flex-1 truncate" dir="ltr">{nameOf(c.partId)}</span>
+                  <span className="min-w-0 flex-1 truncate" dir="auto">{nameOf(c.partId)}</span>
                   {tagsOf?.(c.partId)}
                   {partActions && partActions.lockedOf(c.partId) > 0 && (
                     <span className="flex-none text-xs text-slate-600" data-testid={`nest-contents-locked-${c.partId}`}>
@@ -317,7 +317,7 @@ export function BuildDetails(props: BuildDetailsProps) {
             onClick={closeSheet}
           >
             <div className="flex w-full flex-col gap-2 rounded-md border border-slate-200 bg-white p-3 max-lg:rounded-b-none max-lg:rounded-t-2xl max-lg:border-0 max-lg:p-4 max-lg:shadow-xl" onClick={(e) => e.stopPropagation()}>
-              <p className="truncate text-sm font-bold text-slate-800" dir="ltr">
+              <p className="truncate text-sm font-bold text-slate-800" dir="auto">
                 {nameOf(sheetPart.partId)} ×{sheetPart.count}
               </p>
               <label className="flex items-center gap-2 text-sm max-lg:min-h-11 max-lg:gap-3">

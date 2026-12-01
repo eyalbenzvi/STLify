@@ -12,6 +12,8 @@ import { Notice, NumberInput, SecondaryButton } from "../ModuleShell";
 import { machine } from "./shared";
 
 const AXES = ["X", "Y", "Z"] as const;
+/** Three number fields in one row: each takes a third, whatever the field's own width. */
+const TRIPLE = "grid grid-cols-3 gap-2 [&_input]:w-full [&_input]:min-w-0 [&_label]:min-w-0";
 const chamber = [machine.buildVolumeMm.x, machine.buildVolumeMm.y, machine.buildVolumeMm.z];
 
 /** What is wrong with a zone, in words, or null. */
@@ -136,16 +138,16 @@ export function ZonesSection({ settings, onSet, onToggle }: ZonesSectionProps) {
                   onChange={(e) => patch(z.id, { name: e.target.value })}
                 />
               </label>
-              <p className="text-xs text-slate-500">מיקום הפינה, נמדד מהפינה השמאלית-קדמית-תחתונה</p>
-              <div className="grid grid-cols-3 gap-2">
+              <p className="text-xs text-slate-500">מיקום הפינה (מ״מ), נמדד מהפינה השמאלית-קדמית-תחתונה</p>
+              <div className={TRIPLE}>
                 {AXES.map((axis, a) => (
-                  <NumberInput key={axis} labelHe={axis} unitHe="מ״מ" value={z.minMm[a]} min={0} max={chamber[a]} onChange={(v) => patch(z.id, { minMm: triple(z.minMm, a, v) })} testId={`nest-zone-${axis.toLowerCase()}-${i}`} />
+                  <NumberInput key={axis} labelHe={axis} value={z.minMm[a]} min={0} max={chamber[a]} onChange={(v) => patch(z.id, { minMm: triple(z.minMm, a, v) })} testId={`nest-zone-${axis.toLowerCase()}-${i}`} />
                 ))}
               </div>
-              <p className="text-xs text-slate-500">גודל</p>
-              <div className="grid grid-cols-3 gap-2">
+              <p className="text-xs text-slate-500">גודל (מ״מ)</p>
+              <div className={TRIPLE}>
                 {AXES.map((axis, a) => (
-                  <NumberInput key={axis} labelHe={axis} unitHe="מ״מ" value={z.sizeMm[a]} min={1} max={chamber[a]} onChange={(v) => patch(z.id, { sizeMm: triple(z.sizeMm, a, v) })} testId={`nest-zone-s${axis.toLowerCase()}-${i}`} />
+                  <NumberInput key={axis} labelHe={axis} value={z.sizeMm[a]} min={1} max={chamber[a]} onChange={(v) => patch(z.id, { sizeMm: triple(z.sizeMm, a, v) })} testId={`nest-zone-s${axis.toLowerCase()}-${i}`} />
                 ))}
               </div>
               {error && (

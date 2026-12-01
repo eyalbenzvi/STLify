@@ -117,7 +117,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
         )}
         {blocking.length > 0 && (
           <Notice tone="error" testId="nest-preflight-blocking">
-            ל-{HE.parts(blocking.length)} יש בעיות חוסמות והם ייכנסו לעוגה כמות שהם: {blocking.slice(0, 4).map((p) => p.name).join(", ")}{blocking.length > 4 ? "…" : ""}.{" "}
+            {blocking.length === 1 ? "לחלק אחד יש בעיות חוסמות והוא ייכנס לעוגה כמות שהוא:" : `ל-${blocking.length} חלקים יש בעיות חוסמות והם ייכנסו לעוגה כמות שהם:`} {blocking.slice(0, 4).map((p) => p.name).join(", ")}{blocking.length > 4 ? "…" : ""}.{" "}
             <button
               type="button"
               className="font-bold underline"

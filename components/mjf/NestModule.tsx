@@ -26,6 +26,7 @@ import {
   MJF_MATERIALS,
   getMjfMaterial,
   type MjfCostRates,
+  type MjfDesignRules,
   type MjfNestSettings,
 } from "@/lib/mjf/profiles";
 import { renderThumbnail } from "@/lib/mjf/thumbnail";
@@ -33,6 +34,7 @@ import { useWakeLock } from "@/lib/ui/useWakeLock";
 import { buildNestDebugPackage, nestDebugSnapshot } from "@/lib/nesting/debug";
 import { WARNING_ONLY_SETTINGS, sanitizeNestSettings } from "@/lib/nesting/settings";
 import { NEST_TEMPLATES_KEY } from "@/lib/parts/keys/nest";
+import { PREP_RULES_KEY } from "@/lib/parts/keys/prep";
 import { buildNestPackage, placeMesh } from "@/lib/nesting/exportBuild";
 import { applyLabel } from "@/lib/mjf/labels";
 import { minimalInterlockRemoval } from "@/lib/nesting/interlock";
@@ -159,16 +161,21 @@ export function NestModule() {
 
   // --- Background checks ---------------------------------------------------
   const checkQueue = useRef<Promise<void>>(Promise.resolve());
+  // The thresholds the shop edited in part preparation apply here too:
+  // one part must not pass in one screen and fail in the other.
+  const ruleEdits = useRef<Promise<Record<string, Partial<MjfDesignRules>>> | null>(null);
   const queueCheck = useCallback(
     (part: PoolPart) => {
       const mesh = derive(part).mesh;
       checkQueue.current = checkQueue.current.then(async () => {
         try {
+          ruleEdits.current ??= storeGet<Record<string, Partial<MjfDesignRules>>>(PREP_RULES_KEY).then((e) => e ?? {}, () => ({}));
+          const edits = await ruleEdits.current;
           const report = await runMjfJob("check", {
             mesh,
             machineId: machine.id,
             materialId,
-            rules: designRulesFor(materialId),
+            rules: designRulesFor(materialId, edits[materialId]),
           }).promise;
           const check = {
             errors: report.errorCount,
@@ -281,7 +288,10 @@ export function NestModule() {
       if (guessedCount > 0) {
         notes.push({
           tone: "warn",
-          text: `${HE.parts(guessedCount)} נראו קטנים מאוד. הנחנו שהם שורטטו באינצ׳ים או במטרים והגדלנו אותם בהתאם. אשרו או תקנו את היחידות בשורות הכתומות.`,
+          text:
+            guessedCount === 1
+              ? "חלק אחד נראה קטן מאוד. הנחנו שהוא שורטט באינצ׳ים או במטרים והגדלנו אותו בהתאם. אשרו או תקנו את היחידות בשורה הכתומה."
+              : `${guessedCount} חלקים נראו קטנים מאוד. הנחנו שהם שורטטו באינצ׳ים או במטרים והגדלנו אותם בהתאם. אשרו או תקנו את היחידות בשורות הכתומות.`,
         });
       }
       let current = [...pool, ...added];
@@ -319,12 +329,28 @@ export function NestModule() {
     [pool, queueCheck, orderForNext]
   );
 
+  /**
+   * Drop a result that no longer matches the list or the settings, and say
+   * so: without a word, the "result" and "export" steps just go grey.
+   */
+  const staleResult = (cause: "list" | "settings"): void => {
+    if (result) {
+      setMessages([
+        {
+          tone: "warn",
+          text: `${cause === "list" ? "רשימת החלקים השתנתה" : "ההגדרות השתנו"}, ולכן תוצאת הקינון הקודמת בוטלה. קננו מחדש כדי לקבל תוצאה.`,
+        },
+      ]);
+    }
+    setResult(null);
+  };
+
   /** Edit a row. Fields that only label the part keep the nesting result. */
   const update = (id: string, patch: Partial<PoolPart>): void => {
     setPool((list) => list.map((p) => (p.id === id ? { ...p, ...patch } : p)));
     const cosmetic = Object.keys(patch).every((k) => k === "orderRef" || k === "check" || k === "unitGuessed");
     // (Kit membership and the cosmetic lock change what the engine may do.)
-    if (!cosmetic) setResult(null);
+    if (!cosmetic) staleResult("list");
   };
 
   // --- Derived state -------------------------------------------------------
@@ -616,9 +642,9 @@ export function NestModule() {
       const locked = build.placements.filter((pl) => pl.locked).length;
       setMessages([
         edit.mode === "remove"
-          ? { tone: "info", text: `${HE.parts(r.removed.length)} הוסרו מהעוגה וחזרו לתור.` }
+          ? { tone: "info", text: `${pluralHe(r.removed.length, "חלק אחד הוסר מהעוגה וחזר", "חלקים הוסרו מהעוגה וחזרו")} לתור.` }
           : r.removed.length === 0
-            ? { tone: "info", text: `${build.placements.length - locked} חלקים שובצו מחדש סביב ${locked} נעולים.` }
+            ? { tone: "info", text: `${build.placements.length - locked} חלקים שובצו מחדש סביב ${locked === 1 ? "חלק נעול אחד" : `${locked} נעולים`}.` }
             : { tone: "warn", text: `${build.placements.length - locked - r.removed.length} מתוך ${build.placements.length - locked} שובצו מחדש. ${r.removed.length} חזרו לתור: אין להם מקום סביב החלקים הנעולים.` },
       ]);
     } catch (err) {
@@ -633,7 +659,7 @@ export function NestModule() {
     if (!saved) return;
     applyEdit(saved.build, saved.removed, "הוסר מהעוגה בעריכה ידנית; ממתין לעוגה הבאה");
     editor.close();
-    setMessages([{ tone: "info", text: `השינויים נשמרו. העוגה ${saved.build.index + 1} סומנה ״נערכה ידנית״${saved.removed.length > 0 ? `, ו-${HE.parts(saved.removed.length)} חזרו לתור` : ""}.` }]);
+    setMessages([{ tone: "info", text: `השינויים נשמרו. העוגה ${saved.build.index + 1} סומנה ״נערכה ידנית״${saved.removed.length > 0 ? `, ${saved.removed.length === 1 ? "וחלק אחד חזר" : `ו-${saved.removed.length} חלקים חזרו`} לתור` : ""}.` }]);
     setTimeout(() => editStartRef.current?.focus(), 0);
   };
 
@@ -676,7 +702,7 @@ export function NestModule() {
               tone: "info",
               text:
                 mode === "remove"
-                  ? `${HE.parts(r.removed.length)} הוצאו מהעוגה וחזרו לתור. לא נשארו חלקים לכודים.`
+                  ? `${pluralHe(r.removed.length, "חלק אחד הוצא מהעוגה וחזר", "חלקים הוצאו מהעוגה וחזרו")} לתור. לא נשארו חלקים לכודים.`
                   : `לא נשארו חלקים לכודים: ${moved > 0 ? `${HE.parts(moved)} קיבלו מקום חדש` : "אף חלק לא קיבל מקום חדש"}${r.removed.length > 0 ? `, ו-${HE.parts(r.removed.length)} שלא נמצא להם מקום חזרו לתור` : ""}.`,
             }
           : { tone: "warn", text: `נשארו ${HE.parts(left)} לכודים גם אחרי הניסיון. אפשר להוציא אותם מהעוגה, או לקנן מחדש בלי מיקום בתוך חללים.` },
@@ -761,7 +787,7 @@ export function NestModule() {
         scaleSection(scale, material.nameHe),
         kitsSection(result.builds[index], result.kits, nameOf),
         ordersSection(orderLines.filter((l) => l.builds.includes(index + 1) || l.missing > 0)),
-        copyIds ? copyIdsSection(copyIds, index, parts, false) : "",
+        copyIds ? copyIdsSection(copyIds, index, parts, pool.some((p) => p.labelField)) : "",
       ].filter(Boolean),
     });
   };
@@ -801,7 +827,8 @@ export function NestModule() {
         // a field for it. The field is in the part's own coordinates, so the
         // label goes on before the copy is moved to its place.
         const fields = new Map(pool.flatMap((p) => (p.labelField ? [[p.id, p.labelField] as const] : [])));
-        let marked = 0;
+        // The hook runs once per carrier (flat 3MF, STL); a copy counts once.
+        const markedIds = new Set<string>();
         const perInstanceMesh =
           copyIds && fields.size > 0
             ? labelHook(
@@ -816,8 +843,8 @@ export function NestModule() {
                     return null;
                   }
                 },
-                (_row, ok) => {
-                  if (ok) marked++;
+                (row, ok) => {
+                  if (ok) markedIds.add(row.id);
                 }
               )
             : undefined;
@@ -828,7 +855,7 @@ export function NestModule() {
           reportHtml: reportFor(index),
           perInstanceMesh,
         });
-        if (perInstanceMesh) engraved.push({ index, marked });
+        if (perInstanceMesh) engraved.push({ index, marked: markedIds.size });
         downloadBlob(blob, `mjf-${id}.zip`);
         await new Promise((r) => setTimeout(r, 150));
       }
@@ -838,7 +865,7 @@ export function NestModule() {
         setMessages([
           {
             tone: "info",
-            text: `מזהה נחרט על ${total} עותקים (בקובץ השטוח ובקובצי ה-STL; בקובץ ה-3MF המשותף כל העותקים חולקים רשת אחת ולכן אינם מסומנים). חלק בלי שדה תווית, או שהמזהה ארוך מהשדה שלו, מופיע בטבלת המזהים בדף העוגה בלבד.`,
+            text: `מזהה הוטבע על ${HE.copies(total)} (בקובץ השטוח ובקובצי ה-STL; בקובץ ה-3MF המשותף כל העותקים חולקים רשת אחת ולכן אינם מסומנים). חלק בלי שדה תווית, או שהמזהה ארוך מהשדה שלו, מופיע בטבלת המזהים בדף העוגה בלבד.`,
           },
         ]);
       }
@@ -880,7 +907,7 @@ export function NestModule() {
   const changeMaterial = (id: string): void => {
     setMaterialId(id);
     // A build is one material: the old result and the old checks no longer apply.
-    setResult(null);
+    staleResult("settings");
     needsRequeue.current = true;
     setPool((list) => list.map((p) => ({ ...p, check: "pending" as const })));
   };
@@ -903,7 +930,7 @@ export function NestModule() {
     // A threshold that only moves a warning leaves the builds as they are.
     // The fused-area threshold is such a threshold unless it is enforced.
     const warningOnly = WARNING_ONLY_SETTINGS.has(key) || (key === "heatAreaWarnPct" && !settings.heatEnforce);
-    if (!warningOnly) setResult(null);
+    if (!warningOnly) staleResult("settings");
   };
 
   // --- Settings templates (F-17a) -------------------------------------------
@@ -930,7 +957,7 @@ export function NestModule() {
         const picked = name === null ? DEFAULT_NEST_SETTINGS : templates.find((t) => t.name === name)?.settings;
         setActiveTemplate(name);
         setSettings(sanitizeNestSettings(picked));
-        setResult(null);
+        staleResult("settings");
       }}
       onSave={saveTemplate}
       onDelete={(name) => {
@@ -1073,14 +1100,14 @@ export function NestModule() {
         scope={scope}
         onScopeChange={(value) => {
           setScope(value);
-          setResult(null);
+          staleResult("settings");
         }}
         preflight={{ includedCount: included.length, unchecked, pending, blocking, unconfirmed, tinyCount: tiny.length, kits: kitGroups }}
         onExcludeBlocking={() => {
           setUndoPool(pool);
           const ids = new Set(blocking.map((p) => p.id));
           setPool((list) => list.map((p) => (ids.has(p.id) ? { ...p, quantity: 0 } : p)));
-          setResult(null);
+          staleResult("list");
         }}
         onBackToParts={() => setStep("parts")}
         hasParts={hasParts}
@@ -1089,7 +1116,7 @@ export function NestModule() {
         onResetDefaults={() => {
           setSettings(DEFAULT_NEST_SETTINGS);
           setActiveTemplate(null);
-          setResult(null);
+          staleResult("settings");
         }}
         templatesBar={templatesBar}
         onZonesToggle={setZonesOpen}
@@ -1332,14 +1359,14 @@ export function NestModule() {
       onUpdate={update}
       onUnitChange={(part, unit) => {
         update(part.id, { unit, unitGuessed: false, check: "pending" });
-        setResult(null);
+        staleResult("list");
         queueCheck({ ...part, unit });
       }}
       onConfirmUnits={(ids) => setPool((list) => list.map((p) => (ids.includes(p.id) ? { ...p, unitGuessed: false } : p)))}
       onRemove={(id) => {
         setUndoPool(pool);
         setPool((list) => list.filter((q) => q.id !== id));
-        setResult(null);
+        staleResult("list");
       }}
       onOpenInPrep={(part) => void openInPrep(part)}
       onRetryCheck={(part) => {
@@ -1352,7 +1379,7 @@ export function NestModule() {
       onSetQuantities={(ids, quantity) => {
         setUndoPool(pool);
         setPool((list) => list.map((q) => (ids.includes(q.id) ? { ...q, quantity } : q)));
-        setResult(null);
+        staleResult("list");
       }}
     />
   ) : (
