@@ -130,3 +130,15 @@ export function findingGroup(f: Finding): FindingGroupId {
   if (BODY_IDS.has(f.id)) return "bodies";
   return "rules";
 }
+
+/**
+ * The line that travels with a part to the nesting list (gate G1b): what was
+ * changed in the customer's geometry, and who approved it. Changes that do
+ * not block nesting are recorded too, and an unsigned record says so —
+ * silence would read as "nothing was changed".
+ */
+export function customerChangeRecordHe(changes: string[], approval: GeometryApproval | null): string | undefined {
+  if (changes.length === 0) return undefined;
+  const signed = !!approval && approval.initials.trim().length >= 2 && approval.reference.trim().length >= 2;
+  return `שונה: ${changes.join("; ")}. ${signed && approval ? `אושר ע״י ${approval.initials.trim()}, אסמכתה ${approval.reference.trim()}` : "לא נרשם אישור מול הלקוח"}`;
+}

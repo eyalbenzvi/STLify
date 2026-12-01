@@ -75,6 +75,7 @@ import { RulesEditor } from "./prep/RulesEditor";
 import { StrengthPanel } from "./prep/StrengthPanel";
 import { TextureCard } from "./prep/TextureCard";
 import {
+  customerChangeRecordHe,
   g1,
   grams,
   machine,
@@ -449,7 +450,7 @@ export function PrepModule() {
       labelHe: string,
       next: MeshData,
       note?: (report: PartReport | null) => Message,
-      options: { replaceLast?: boolean; keepDrain?: boolean; reframe?: boolean; customerChangeHe?: string; customerChangeBlocks?: boolean; keepLabelField?: boolean } = {}
+      options: { replaceLast?: boolean; keepDrain?: boolean; reframe?: boolean; customerChangeHe?: string; customerChangeBlocks?: boolean } = {}
     ) => {
       setMesh(next);
       setPreview(null);
@@ -636,10 +637,10 @@ export function PrepModule() {
   const signed = !!approval && approval.initials.trim().length >= 2 && approval.reference.trim().length >= 2;
   const mustSign = history.some((h) => h.customerChangeHe && h.customerChangeBlocks);
   const approved = !mustSign || signed;
-  const approvalHe =
-    customerChanges.length > 0 && approval && signed
-      ? `שונה: ${customerChanges.join("; ")}. אושר ע״י ${approval.initials}, אסמכתה ${approval.reference}`
-      : undefined;
+  // The record travels with the part whether or not it was signed: a change
+  // that does not block nesting (hollowing, drain holes, thickening) must
+  // still be on the row, and an unsigned one must say so.
+  const approvalHe = customerChangeRecordHe(customerChanges, signed ? approval : null);
 
   /** Hand the part back to the nesting list it came from. */
   const saveToNest = async (): Promise<void> => {
@@ -729,7 +730,7 @@ export function PrepModule() {
       return;
     }
     await commit(kind === "enlargeHoles" ? `הגדלת חורים ל-${f.fixTargetMm} מ״מ` : "איחוד גופים", r.mesh, () => ({ tone: "ok", text: r.messageHe }), {
-      customerChangeHe: kind === "enlargeHoles" ? r.messageHe : undefined,
+      customerChangeHe: r.messageHe,
     });
   };
 
@@ -800,7 +801,7 @@ export function PrepModule() {
       orderRef: "",
       check: "pending",
     };
-    // The sign-off travels with the row (the nesting list does not show it yet).
+    // The record of what was changed travels with the row.
     const ok = await storeSet(NEST_POOL_KEY, { ...(saved ?? {}), pool: [...(saved?.pool ?? []), approvalHe || labelField ? { ...row, geometryApproval: approvalHe, labelField } : row] });
     if (ok) {
       setHistory((h) => h.slice(-1));
@@ -1273,7 +1274,7 @@ export function PrepModule() {
           onBuild={async (face, chars, style, text) =>
             mesh ? run("בונה את התווית", (o) => runMjfJob("labelPreview", { mesh, face, chars, style, text, minWallMm: rules.minWallErrorMm }, o)) : null
           }
-          onApplyText={(next, text, noteHe) => commit(`תווית ״${text}״`, next, () => ({ tone: "ok", text: noteHe }), { keepLabelField: false })}
+          onApplyText={(next, text, noteHe) => commit(`תווית ״${text}״`, next, () => ({ tone: "ok", text: noteHe }), { customerChangeHe: noteHe })}
           onApplyField={(placement) => {
             setLabelField(placement);
             setPreview(null);
