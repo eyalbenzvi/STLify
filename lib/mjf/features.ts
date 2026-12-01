@@ -475,7 +475,8 @@ export interface SmallDetail {
 /**
  * Small flat details that stand above or sit below a larger parallel face by
  * less than `maxHeightMm` — engraved or embossed text and logos. Found as a
- * flat region joined, through a wall, to a larger parallel flat region.
+ * flat region whose whole outline is joined, through walls, to a larger
+ * parallel flat region around it.
  */
 export function findSmallDetails(mesh: MeshData, adj: MeshAdjacency, planes: PlanarRegions, maxHeightMm: number): SmallDetail[] {
   const { regionOf, regions } = planes;
@@ -501,12 +502,21 @@ export function findSmallDetails(mesh: MeshData, adj: MeshAdjacency, planes: Pla
     if (r.areaMm2 < 0.01 || r.areaMm2 > 150) continue;
     const walls = borders.get(r.id);
     if (!walls) continue;
-    let best: { h: number; raised: boolean } | null = null;
+    let best: { h: number; raised: boolean; offset: number } | null = null;
+    // Lettering is an ISLAND or a POCKET: all the way round, its outline
+    // meets a wall. A step at the edge of a part, a shoulder or one facet of
+    // a turned groove also lies under 1 mm from a parallel face, but part of
+    // its outline runs on into another face — that is the design, not a
+    // detail the blasting will erase.
+    let enclosed = true;
     for (const w of walls) {
       const wr = regions[w];
       const wd = wr.normal[0] * r.normal[0] + wr.normal[1] * r.normal[1] + wr.normal[2] * r.normal[2];
       // A wall stands roughly square to the detail's face.
-      if (Math.abs(wd) > 0.2) continue;
+      if (Math.abs(wd) > 0.2) {
+        enclosed = false;
+        break;
+      }
       for (const b of borders.get(w) ?? []) {
         if (b === r.id) continue;
         const base = regions[b];
@@ -516,9 +526,53 @@ export function findSmallDetails(mesh: MeshData, adj: MeshAdjacency, planes: Pla
         const h = r.offset - base.offset;
         // Steps under 0.1 mm are tessellation, not a designed detail.
         if (Math.abs(h) < 0.1 || Math.abs(h) >= maxHeightMm - 1e-6) continue;
-        if (!best || Math.abs(h) < Math.abs(best.h)) best = { h, raised: h > 0 };
+        if (!best || Math.abs(h) < Math.abs(best.h)) best = { h, raised: h > 0, offset: base.offset };
       }
     }
+    if (!enclosed || !best) continue;
+    // ...and every one of those walls ends on the level of the face around
+    // the detail (the middle of an "O" is a second face on that same level).
+    const level = best.offset;
+    const square = (id: number): boolean => {
+      const f = regions[id];
+      return Math.abs(f.normal[0] * r.normal[0] + f.normal[1] * r.normal[1] + f.normal[2] * r.normal[2]) <= 0.2;
+    };
+    const onLevel = (id: number): boolean => {
+      const f = regions[id];
+      return f.normal[0] * r.normal[0] + f.normal[1] * r.normal[1] + f.normal[2] * r.normal[2] >= 0.9999 && Math.abs(f.offset - level) <= 0.05;
+    };
+    // A wall round a curved letter is a strip of triangles that are not
+    // exactly coplanar in pairs, so the level may be one wall triangle away.
+    const reaches = (w: number): boolean => {
+      for (const b of borders.get(w) ?? []) {
+        if (b === r.id) continue;
+        if (onLevel(b)) return true;
+        if (!square(b)) continue;
+        for (const c of borders.get(b) ?? []) if (c !== r.id && onLevel(c)) return true;
+      }
+      return false;
+    };
+    // ...and is no taller than the detail: the side of the whole part also
+    // stands square to a step at its edge, and also touches the face above.
+    const tall = (w: number): boolean => {
+      let lo = Infinity, hi = -Infinity;
+      for (const t of regions[w].triangles) {
+        for (let v = 0; v < 3; v++) {
+          const q = mesh.indices[t * 3 + v] * 3;
+          const d = r.normal[0] * mesh.positions[q] + r.normal[1] * mesh.positions[q + 1] + r.normal[2] * mesh.positions[q + 2];
+          if (d < lo) lo = d;
+          if (d > hi) hi = d;
+        }
+      }
+      return hi - lo > Math.abs(r.offset - level) + 0.05;
+    };
+    for (const w of walls) {
+      if (tall(w) || !reaches(w)) {
+        enclosed = false;
+        break;
+      }
+    }
+    if (!enclosed) continue;
     if (best) out.push({ heightMm: Math.abs(best.h), raised: best.raised, center: r.centroid, triangles: r.triangles });
   }
   return out;

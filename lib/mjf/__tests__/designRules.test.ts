@@ -6,7 +6,7 @@ import { analyzeTopology } from "@/lib/geometry/repair/topology";
 import { boxMesh, hollowBoxMesh, mergeMeshes } from "@/lib/testing/meshFixtures";
 import { analyzeBodies, voxelOverlapMm3 } from "../bodies";
 import { checkPart } from "../checks";
-import { buildAdjacency, findCircularRims, fitCircle2d, planarRegions } from "../features";
+import { buildAdjacency, findCircularRims, findSmallDetails, fitCircle2d, planarRegions } from "../features";
 import { massProperties } from "../massProperties";
 import { analyzeMeshQuality, cleanMeshQuality } from "../meshQuality";
 import { DEFAULT_DESIGN_RULES, defaultDesignRulesFor, designRulesFor, getMjfMachine, getMjfMaterial } from "../profiles";
@@ -120,6 +120,39 @@ describe("design rules per material (F-32)", () => {
     const high = toMesh(kernel.box(40, 30, 5).union(kernel.box(6, 2, 1.2).translate(10, 10, 5)));
     expect(find(check(low), "small-emboss")?.detailHe).toContain("0.60");
     expect(find(check(high), "small-emboss")).toBeUndefined();
+  });
+
+  it("does not call a step, a shoulder or a groove facet a small detail", async () => {
+    const kernel = await getGeometryKernel();
+    // A 0.6 mm step along one edge, and a 0.5 mm shoulder across the plate:
+    // both lie under 1 mm from a parallel face, neither is lettering.
+    const edgeStep = toMesh(kernel.box(40, 30, 5).union(kernel.box(6, 2, 0.6).translate(0, 0, 5)));
+    const shoulder = toMesh(kernel.box(40, 30, 5).union(kernel.box(3, 30, 0.5).translate(18, 0, 5)));
+    expect(find(check(edgeStep), "small-emboss")).toBeUndefined();
+    expect(find(check(shoulder), "small-emboss")).toBeUndefined();
+    // A sunken pocket and a ring-shaped one (the middle of an "O") are details.
+    const pocket = toMesh(kernel.box(40, 30, 5).subtract(kernel.box(6, 2, 0.6).translate(10, 10, 4.4)));
+    const ring = toMesh(kernel.box(40, 30, 5).subtract(kernel.box(6, 6, 0.6).translate(10, 10, 4.4)).union(kernel.box(2, 2, 0.6).translate(12, 12, 4.4)));
+    expect(find(check(pocket), "small-emboss")?.detailHe).toContain("0.60");
+    expect(find(check(ring), "small-emboss")?.detailHe).toContain("0.60");
+  });
+
+  it("on the sample parts, only the engraved housing has small details", () => {
+    const adjOf = (name: string) => {
+      const mesh = samplePart(name);
+      const adj = buildAdjacency(mesh);
+      return findSmallDetails(mesh, adj, planarRegions(mesh, adj), DEFAULT_DESIGN_RULES.minEmbossMm);
+    };
+    // Machined steps, tyre treads and the turned grooves of the tube used to
+    // be reported here (2, 23 and 97 "details").
+    for (const name of SAMPLE_NAMES) {
+      if (name === "trimesh_adis16480_housing") continue;
+      expect(adjOf(name), name).toHaveLength(0);
+    }
+    // "ADIS16480" engraved 0.13 mm deep.
+    const text = adjOf("trimesh_adis16480_housing");
+    expect(text.length).toBeGreaterThanOrEqual(6);
+    for (const d of text) expect(d.heightMm).toBeCloseTo(0.13, 1);
   });
 
   it("flags shallow faces and proposes the turn that removes them", async () => {
