@@ -209,7 +209,7 @@ export interface MjfPrepDefaults {
   drainHoleCount: number;
   drainHoleDiameterMm: number;
   minDrainHoleDiameterMm: number;
-  latticeKind: "gyroid" | "schwarzP";
+  latticeKind: "gyroid" | "schwarzP" | "honeycomb";
   latticeCellMm: number;
   latticeWallMm: number;
   latticeShellMm: number;
@@ -222,7 +222,8 @@ export const DEFAULT_PREP: MjfPrepDefaults = {
   drainHoleCount: 2,
   drainHoleDiameterMm: 5,
   minDrainHoleDiameterMm: 2,
-  latticeKind: "gyroid",
+  // Honeycomb with drain passages is the default lattice (ROADMAP-PLAN §8.2).
+  latticeKind: "honeycomb",
   latticeCellMm: 10,
   latticeWallMm: 1,
   latticeShellMm: 2,

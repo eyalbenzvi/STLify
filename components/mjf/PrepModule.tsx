@@ -21,7 +21,7 @@ import { runMjfJob, MjfJobCancelled, type MjfJobHandle } from "@/lib/mjf/client"
 import { standalonePartEstimate } from "@/lib/mjf/cost";
 import { HE } from "@/lib/mjf/hebrew";
 import type { LabelPlacement } from "@/lib/mjf/labels";
-import { latticeFillFraction, type DrainSide } from "@/lib/mjf/lighten";
+import { latticeFillFraction, type DrainSide, type LatticeKind } from "@/lib/mjf/lighten";
 import { adviseOrientation } from "@/lib/mjf/orientationAdvice";
 import {
   DEFAULT_PREP,
@@ -152,6 +152,8 @@ export function PrepModule() {
   const [shellMm, setShellMm] = useState(DEFAULT_PREP.hollowWallMm);
   const [cellMm, setCellMm] = useState(DEFAULT_PREP.latticeCellMm);
   const [latticeWallMm, setLatticeWallMm] = useState(DEFAULT_PREP.latticeWallMm);
+  const [latticeKind, setLatticeKind] = useState<LatticeKind>(DEFAULT_PREP.latticeKind);
+  const [latticeAxis, setLatticeAxis] = useState<"x" | "y" | "z">("z");
   const [targetGrams, setTargetGrams] = useState(0);
   const [drainSides, setDrainSides] = useState<DrainSide[]>(["z-", "z+"]);
   /**
@@ -479,7 +481,7 @@ export function PrepModule() {
     if (!mesh) return;
     const settings = {
       shellMm,
-      lattice: mode === "lattice" ? { kind: DEFAULT_PREP.latticeKind, cellMm, wallMm: latticeWallMm } : null,
+      lattice: mode === "lattice" ? { kind: latticeKind, cellMm, wallMm: latticeWallMm, axis: latticeAxis } : null,
     };
     const r = await run(mode === "lattice" ? "בונה שריג פנימי" : "מרוקן את החלק", (o) => runMjfJob("lighten", { mesh, settings }, o));
     if (!r) return;
@@ -868,7 +870,7 @@ export function PrepModule() {
     ? (() => {
         const v = report.mass.volumeMm3;
         const shellVolume = Math.min(v, report.mass.surfaceAreaMm2 * shellMm);
-        const kept = mode === "lattice" ? shellVolume + (v - shellVolume) * latticeFillFraction(DEFAULT_PREP.latticeKind, cellMm, latticeWallMm) : shellVolume;
+        const kept = mode === "lattice" ? shellVolume + (v - shellVolume) * latticeFillFraction(latticeKind, cellMm, latticeWallMm) : shellVolume;
         return grams(Math.min(v, kept), density);
       })()
     : null;
@@ -1169,6 +1171,10 @@ export function PrepModule() {
           onCellMmChange={setCellMm}
           latticeWallMm={latticeWallMm}
           onLatticeWallMmChange={setLatticeWallMm}
+          latticeKind={latticeKind}
+          onLatticeKindChange={setLatticeKind}
+          latticeAxis={latticeAxis}
+          onLatticeAxisChange={setLatticeAxis}
           forecast={forecast}
           weight={weight}
           busy={busy}
