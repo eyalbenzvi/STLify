@@ -121,6 +121,14 @@ export interface ExportPanelProps {
   exportedCount: number;
   /** Keep in the list only what was not sent to print. */
   onRemoveExported: () => void;
+  /** Shown above the target picker (order completeness). */
+  beforeTargets?: ReactNode;
+  /** Shown after the prices (identifiers per copy). */
+  afterRates?: ReactNode;
+  /** Shown right above the export button (calibration line, blocking checks). */
+  aboveExport?: ReactNode;
+  /** The export is refused for a reason shown in `aboveExport`. */
+  blocked?: boolean;
 }
 
 export function ExportPanel(props: ExportPanelProps) {
@@ -141,8 +149,10 @@ export function ExportPanel(props: ExportPanelProps) {
           onChange={(e) => onJobNameChange(e.target.value.replace(/[\\/:*?"<>|]+/g, "-"))}
         />
       </label>
+      {props.beforeTargets}
       {targetPicker}
       {ratesCard}
+      {props.afterRates}
       <Notice tone="warn">
         לא נבדק אם תוכנת ההעמסה שלכם שומרת על המיקומים בקובץ מיובא. בעוגה הראשונה השוו את מה שנטען מול הדוח לפני ההדפסה.
       </Notice>
@@ -155,13 +165,14 @@ export function ExportPanel(props: ExportPanelProps) {
           </label>
         </Notice>
       )}
+      {props.aboveExport}
       <MobileActionBar>
-        <PrimaryButton onClick={() => onExport(result.builds.map((_, i) => i))} disabled={exporting || nothing || (risky && !exportAnyway)} testId="nest-export-all">
+        <PrimaryButton onClick={() => onExport(result.builds.map((_, i) => i))} disabled={exporting || nothing || props.blocked === true || (risky && !exportAnyway)} testId="nest-export-all">
           {exporting ? "מכין קבצים…" : nothing ? "בחרו לפחות קובץ אחד" : result.builds.length > 1 ? `הורד את כל ${result.builds.length} העוגות` : "הורד את העוגה"}
         </PrimaryButton>
       </MobileActionBar>
       {result.builds.length > 1 && (
-        <SecondaryButton onClick={() => onExport([activeBuild])} disabled={exporting || nothing || (risky && !exportAnyway)}>
+        <SecondaryButton onClick={() => onExport([activeBuild])} disabled={exporting || nothing || props.blocked === true || (risky && !exportAnyway)}>
           הורד רק את עוגה {activeBuild + 1}
         </SecondaryButton>
       )}

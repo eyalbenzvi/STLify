@@ -37,6 +37,9 @@ import { NEST_TEMPLATES_KEY } from "@/lib/parts/keys/nest";
 import { buildNestPackage } from "@/lib/nesting/exportBuild";
 import { minimalInterlockRemoval } from "@/lib/nesting/interlock";
 import { expandKits } from "@/lib/nesting/kits";
+import { assignCopyIds, orderCompleteness, sampleIdsHe } from "@/lib/nesting/orders";
+import { copyIdsSection, kitsSection, ordersSection, scaleSection } from "@/lib/nesting/reportSections";
+import { checkScaledBuild, isUnitScale, scaleBuild, type ScaleFactors } from "@/lib/nesting/scale";
 import { buildId, buildReportHtml, partColor } from "@/lib/nesting/report";
 import { editKey } from "@/lib/nesting/editSession";
 import type { BuildResult, NestPart, NestResult, Placement } from "@/lib/nesting/types";
@@ -61,7 +64,9 @@ import { EditPanel } from "./nest/EditPanel";
 import { EditScene } from "./nest/EditScene";
 import { useBuildEditor } from "./nest/useBuildEditor";
 import { useIsDesktop } from "./nest/useIsDesktop";
+import { LabelsCard, OrdersCard } from "./nest/ExportExtras";
 import { ExportPanel, RatesCard, TargetPicker } from "./nest/ExportPanel";
+import { SCALE_WARNING_HE, ScaleSection, scaleTextHe } from "./nest/ScaleSection";
 import { PartPreviewCard, PartPreviewSheet } from "./nest/PartPreview";
 import { BuildDetails, ResultPanel } from "./nest/ResultPanel";
 import { SettingsPanel } from "./nest/SettingsPanel";
@@ -120,6 +125,15 @@ export function NestModule() {
   const [templates, setTemplates] = useState<NestTemplate[]>([]);
   const [activeTemplate, setActiveTemplate] = useState<string | null>(null);
   const [zonesOpen, setZonesOpen] = useState(false);
+  /** Residual scale of the current material (F-11a); applied at export only. */
+  const scale: ScaleFactors = extras.scales[materialId] ?? [1, 1, 1];
+  const scaleOn = !isUnitScale(scale);
+  /** Why the scaled builds may not be exported, once a check has found it. */
+  const [scaleBlock, setScaleBlock] = useState<string | null>(null);
+  const setScale = (factors: ScaleFactors): void => {
+    setExtras((e) => ({ ...e, scales: { ...e.scales, [materialId]: factors } }));
+    setScaleBlock(null);
+  };
   const [showZones, setShowZones] = useState(true);
 
   const setStep = (next: StepId): void => {
@@ -378,7 +392,10 @@ export function NestModule() {
     if (handle.current) return;
     const parts = runParts();
     if (parts.length === 0) return;
-    runMeta.current = { settings, maxBuilds: scope === "next" ? 1 : undefined, materialId };
+    // The search leaves room for the growth the export scale will add.
+    const runSettings: MjfNestSettings = scaleOn ? { ...settings, exportScale: scale } : settings;
+    runMeta.current = { settings: runSettings, maxBuilds: scope === "next" ? 1 : undefined, materialId };
+    setScaleBlock(null);
     setStepRaw("run");
     setResult(null);
     setActiveBuild(0);
@@ -391,7 +408,7 @@ export function NestModule() {
     setJob({ fraction: 0, labelHe: "מכין את החלקים", startedAt });
     const h = runMjfJob(
       "nest",
-      { parts, machine, settings, maxBuilds: scope === "next" ? 1 : undefined },
+      { parts, machine, settings: runSettings, maxBuilds: scope === "next" ? 1 : undefined },
       {
         onProgress: (fraction, labelHe) => setJob({ fraction, labelHe, startedAt }),
         onPartial: (value) => setResult(value as NestResult),
@@ -414,7 +431,8 @@ export function NestModule() {
         handle.current = null;
         setJob(null);
       });
-  }, [runParts, settings, scope, materialId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `scale` is derived from extras and materialId
+  }, [runParts, settings, scope, materialId, extras]);
 
   // --- Result --------------------------------------------------------------
   const build = result?.builds[Math.min(activeBuild, (result?.builds.length ?? 1) - 1)] ?? null;
@@ -695,12 +713,27 @@ export function NestModule() {
 
 
   const effectiveJob = jobName.trim() || defaultJobName(materialId);
+  /** The builds as they are written: kit blocks taken apart, then scaled. */
+  const exportedBuild = (index: number): BuildResult => {
+    if (!result) throw new Error("no result");
+    return scaleBuild(expandKits(result.builds[index], result.kits), scale);
+  };
+  const orderLines = useMemo(() => (result ? orderCompleteness(pool.map((p) => ({ id: p.id, name: p.name, quantity: p.quantity, orderRef: p.orderRef })), result) : []), [pool, result]);
+  const labels = extras.labels;
+  const copyIds = useMemo(() => {
+    if (!result || !labels.enabled) return null;
+    const rows: NestPart[] = pool.map((p) => ({ id: p.id, name: p.name, mesh: p.rawMesh, quantity: p.quantity, mandatory: false, priority: 3, orientation: "free" as const, orderRef: p.orderRef || undefined }));
+    const known = new Set(rows.map((p) => p.id));
+    return assignCopyIds(result.builds.map((b) => expandKits(b, result.kits)), [...rows, ...(result.nestedParts ?? []).filter((p) => !known.has(p.id))], { pattern: labels.pattern, start: labels.start });
+  }, [result, pool, labels]);
+
   const reportFor = (index: number): string => {
     if (!result) return "";
-    return buildReportHtml(expandKits(result.builds[index], result.kits), {
+    const parts = nestParts();
+    return buildReportHtml(exportedBuild(index), {
       title: "דף עוגה",
       jobName: effectiveJob,
-      parts: nestParts(),
+      parts,
       machine,
       material,
       settings,
@@ -713,6 +746,12 @@ export function NestModule() {
         return part ? renderThumbnail(derive(part).display, 48, colorOf(partId)) : null;
       },
       orderedOf: (partId) => pool.find((p) => p.id === partId)?.quantity ?? 1,
+      extraReportSections: [
+        scaleSection(scale, material.nameHe),
+        kitsSection(result.builds[index], result.kits, nameOf),
+        ordersSection(orderLines.filter((l) => l.builds.includes(index + 1) || l.missing > 0)),
+        copyIds ? copyIdsSection(copyIds, index, parts, false) : "",
+      ].filter(Boolean),
     });
   };
 
@@ -721,9 +760,32 @@ export function NestModule() {
     setExporting(true);
     try {
       const parts = nestParts();
+      // After scaling, parts stand closer: nothing is written unless the
+      // scaled builds still keep their spacing, the chamber and the zones.
+      if (scaleOn) {
+        const byId = new Map(pool.map((p) => [p.id, p]));
+        for (const index of indices) {
+          const check = checkScaledBuild(exportedBuild(index), parts, machine, settings, (part) => {
+            const row = byId.get(part.id);
+            const thick = typeof row?.check === "object" ? row.check.maxSectionMm : (part.maxThicknessMm ?? 0);
+            return thick > settings.massiveThicknessMm ? settings.massiveSpacingMm : settings.spacingMm;
+          });
+          if (!check.ok) {
+            const v = check.violations[0];
+            setScaleBlock(
+              v
+                ? `אחרי הכיול שני חלקים בעוגה ${index + 1} קרובים מ-${settings.spacingMm} מ״מ (${v.distanceMm.toFixed(1)} מ״מ). קננו מחדש, או אפסו את הכיול.`
+                : check.outOfChamber.length > 0
+                  ? `אחרי הכיול חלק בעוגה ${index + 1} יוצא מהתא. קננו מחדש, או אפסו את הכיול.`
+                  : `אחרי הכיול חלק בעוגה ${index + 1} חודר לאזור אסור. קננו מחדש, או אפסו את הכיול.`
+            );
+            return;
+          }
+        }
+      }
       for (const index of indices) {
         const id = buildId(effectiveJob, index);
-        const blob = await buildNestPackage(expandKits(result.builds[index], result.kits), parts, {
+        const blob = await buildNestPackage(exportedBuild(index), parts, {
           title: id,
           filePrefix: id,
           ...carriers,
@@ -983,6 +1045,7 @@ export function NestModule() {
         }}
         templatesBar={templatesBar}
         onZonesToggle={setZonesOpen}
+        advancedExtra={<ScaleSection factors={scale} materialId={materialId} materialNameHe={material.nameHe} onChange={setScale} />}
       />
     );
   } else if (step === "run") {
@@ -1169,6 +1232,38 @@ export function NestModule() {
         }}
         exportedCount={exported.length}
         onRemoveExported={removeExported}
+        beforeTargets={<OrdersCard lines={orderLines} onToResult={() => setStep("result")} />}
+        afterRates={
+          <LabelsCard
+            labels={labels}
+            onChange={(next) => setExtras((e) => ({ ...e, labels: next }))}
+            sampleHe={copyIds ? sampleIdsHe(copyIds) : ""}
+            copies={copies}
+            notesHe={copyIds?.notesHe ?? []}
+          />
+        }
+        blocked={scaleBlock !== null}
+        aboveExport={
+          <>
+            {scaleOn && (
+              <Notice tone="warn" testId="nest-export-scale">
+                כיול פעיל ל-{material.nameHe}: <span dir="ltr">{scaleTextHe(scale)}</span>. כל חלק מוגדל סביב מרכזו; המרווחים נבדקים מחדש לפני הכתיבה. {SCALE_WARNING_HE}
+              </Notice>
+            )}
+            {scaleBlock && (
+              <Notice tone="error" testId="nest-export-guard-scale">
+                הקבצים לא נכתבו. {scaleBlock}{" "}
+                <button type="button" className="font-bold underline max-lg:min-h-11" data-testid="nest-scale-renest" onClick={start}>
+                  קנן מחדש
+                </button>{" "}
+                ·{" "}
+                <button type="button" className="font-bold underline max-lg:min-h-11" data-testid="nest-scale-clear" onClick={() => setScale([1, 1, 1])}>
+                  אפס את הכיול
+                </button>
+              </Notice>
+            )}
+          </>
+        }
       />
     );
   } else {
