@@ -84,6 +84,8 @@ export interface EditorHeaderProps {
   onOpenLibrary: () => void;
   onOpenShortcuts: () => void;
   onShareLink: () => void;
+  /** Customer approval drawing (F-29). */
+  onOpenDrawing: () => void;
   onOpenExport: () => void;
 }
 
@@ -102,6 +104,7 @@ export function EditorHeader({
   onOpenLibrary,
   onOpenShortcuts,
   onShareLink,
+  onOpenDrawing,
   onOpenExport,
 }: EditorHeaderProps) {
   return (
@@ -231,6 +234,17 @@ export function EditorHeader({
           onClick={onShareLink}
         >
           שיתוף בקישור
+        </button>
+        <button
+          type="button"
+          data-testid="editor-drawing-open"
+          // On a phone the header row is full; the same button sits at the
+          // top of the mechanical-design group in the tools drawer.
+          className={`${TOOLBAR_BUTTON_CLASS} hidden lg:inline-block`}
+          title="שרטוט PDF לאישור הלקוח: מבטים, מידות כלליות ומקום לחתימה"
+          onClick={onOpenDrawing}
+        >
+          שרטוט ללקוח
         </button>
         <button
           type="button"
