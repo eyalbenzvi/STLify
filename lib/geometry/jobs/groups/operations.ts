@@ -6,7 +6,7 @@
  * MeshData); call `ctx.throwIfCancelled()` between expensive stages.
  */
 
-import type { DesignDocument } from "@/types/design";
+import type { DesignDocument, SketchEntity } from "@/types/design";
 import { buildDocument } from "../../buildDocument";
 import { getGeometryKernel, type GeometryKernel, type Solid } from "../../kernel";
 import type { MeshData } from "../../meshData";
@@ -14,6 +14,8 @@ import { storeMesh } from "../../meshStore";
 import { applyModifiers, type Modifier } from "../../modifiers";
 import { shellSolid, type ShellOpening } from "../../operations/fillet";
 import { MechRefusal, type MechFix } from "../../operations/mechCommon";
+import { pathFromSketch, profileFromSketch, secondProfileInFirstPlane, singleOutline } from "../../operations/sketchToSweep";
+import { loftSolid, sweepSolid, type Pt, type SweepSegment } from "../../operations/sweepLoft";
 import { findModifierKind } from "../../registry/modifierKinds";
 import type { GeometryJobHandlers } from "../context";
 
@@ -65,7 +67,27 @@ export interface OperationsGeometryJobMap {
     };
     result: MechCheckResult;
   };
+  /**
+   * Sweep or loft from sketches: builds the body once to prove it can be
+   * built, and returns the outlines the new layer will hold.
+   */
+  sketchSolid: {
+    payload:
+      | { kind: "sweep"; profile: SketchEntity[]; path: SketchEntity[] }
+      /** `relative`: column-major matrix from sketch B's frame to sketch A's. */
+      | { kind: "loft"; a: SketchEntity[]; b: SketchEntity[]; relative: number[] };
+    result: SketchSolidResult;
+  };
 }
+
+/** The geometry a new sweep or loft layer stores. */
+export type SketchSolidData =
+  | { type: "sweep"; profile: Pt[][]; pathStart: Pt; pathSegments: SweepSegment[] }
+  | { type: "loft"; profileA: Pt[]; profileB: Pt[]; heightMm: number };
+
+export type SketchSolidResult =
+  | { ok: true; data: SketchSolidData; volumeMm3: number; lengthMm: number }
+  | ({ ok: false } & MechRefusalInfo);
 
 function refusalInfo(err: unknown, index: number): MechRefusalInfo {
   if (err instanceof MechRefusal) {
@@ -193,5 +215,42 @@ export const operationsJobHandlers: GeometryJobHandlers<OperationsGeometryJobMap
     const result = await checkMechCandidates(solid, candidates);
     ctx.onProgress(1, "הושלם");
     return result;
+  },
+
+  sketchSolid: async (payload, ctx) => {
+    ctx.onProgress(0.1, "קורא את הסקיצות");
+    const kernel = await getGeometryKernel();
+    try {
+      if (payload.kind === "sweep") {
+        const profile = profileFromSketch(kernel, payload.profile, "הפרופיל") as Pt[][];
+        const path = pathFromSketch(payload.path);
+        ctx.throwIfCancelled();
+        ctx.onProgress(0.4, "בונה את הגוף לאורך המסלול");
+        const outcome = sweepSolid(kernel, profile, path);
+        outcome.solid.dispose();
+        ctx.onProgress(1, "הושלם");
+        return {
+          ok: true,
+          data: { type: "sweep", profile, pathStart: path.start, pathSegments: path.segments },
+          volumeMm3: outcome.volumeMm3,
+          lengthMm: outcome.pathLengthMm,
+        };
+      }
+      const profileA = singleOutline(kernel, payload.a, "הפרופיל הראשון");
+      const second = secondProfileInFirstPlane(singleOutline(kernel, payload.b, "הפרופיל השני"), payload.relative);
+      ctx.throwIfCancelled();
+      ctx.onProgress(0.4, "בונה את המעבר");
+      const outcome = loftSolid(kernel, profileA, second.outline, second.heightMm);
+      outcome.solid.dispose();
+      ctx.onProgress(1, "הושלם");
+      return {
+        ok: true,
+        data: { type: "loft", profileA, profileB: second.outline, heightMm: second.heightMm },
+        volumeMm3: outcome.volumeMm3,
+        lengthMm: Math.abs(second.heightMm),
+      };
+    } catch (err) {
+      return { ok: false, ...refusalInfo(err, 0) };
+    }
   },
 };

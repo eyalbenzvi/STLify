@@ -6,9 +6,10 @@
  */
 
 import { edgeChamferModifierKind, holeWizardModifierKind, ribModifierKind } from "../../operations/mechKinds";
+import { loftLayerKind, sweepLayerKind } from "../../operations/sweepLoftKinds";
 import type { RegisteredLayerKind, RegisteredModifierKind } from "../define";
 
-export const operationLayerKinds: RegisteredLayerKind[] = [];
+export const operationLayerKinds: RegisteredLayerKind[] = [sweepLayerKind, loftLayerKind];
 
 export const operationModifierKinds: RegisteredModifierKind[] = [
   holeWizardModifierKind,
