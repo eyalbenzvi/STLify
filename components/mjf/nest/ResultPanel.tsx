@@ -9,13 +9,14 @@
  * contents) and is passed in as children, so each keeps a short prop list.
  */
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { BuildQuantities } from "@/lib/mjf/cost";
 import { HE } from "@/lib/mjf/hebrew";
 import type { MjfNestSettings } from "@/lib/nesting/settings";
 import type { BuildResult, NestResult } from "@/lib/nesting/types";
 import { MobileActionBar, Notice, PrimaryButton, SecondaryButton } from "../ModuleShell";
 import { AreaChart } from "./AreaChart";
+import { DesktopOnlyLine } from "./DesktopOnlyLine";
 import { heatWarnings } from "./HeatSection";
 import { chamberLitres, machine } from "./shared";
 
@@ -50,6 +51,8 @@ export interface ResultPanelProps {
   debugPanel: ReactNode;
   /** `BuildDetails` of the build on screen. */
   children?: ReactNode;
+  /** Shown under the build tabs: the way into manual editing (desktop). */
+  editControls?: ReactNode;
 }
 
 export function ResultPanel(props: ResultPanelProps) {
@@ -130,6 +133,7 @@ export function ResultPanel(props: ResultPanelProps) {
           ))}
         </div>
       )}
+      {props.editControls}
       {props.children}
       <MobileActionBar>
         <PrimaryButton onClick={onToExport} disabled={result.builds.length === 0} testId="nest-to-export">
@@ -156,10 +160,34 @@ export interface BuildDetailsProps {
   contents: { partId: string; count: number }[];
   colorOf: (partId: string) => string;
   nameOf: (partId: string) => string;
+  /** Lock / remove from the list, without entering the editor (F-09). */
+  partActions?: PartActions;
+  /** Extra tags per content row (kit, cage, diagonal…), already rendered. */
+  tagsOf?: (partId: string) => ReactNode;
+}
+
+export interface PartActions {
+  busy: boolean;
+  /** How many copies of the part in this build are locked. */
+  lockedOf: (partId: string) => number;
+  onLock: (partId: string, locked: boolean) => void;
+  onRemove: (partId: string) => void;
+  /** Place every unlocked part again around the locked ones. */
+  onRenest: () => void;
+  lockedTotal: number;
+  /** Narrow screen: moving and turning are not offered. */
+  desktop: boolean;
 }
 
 export function BuildDetails(props: BuildDetailsProps) {
-  const { build, quantities, settings, clip, onClipChange, isolate, onIsolateChange, contents, colorOf, nameOf } = props;
+  const { build, quantities, settings, clip, onClipChange, isolate, onIsolateChange, contents, colorOf, nameOf, partActions, tagsOf } = props;
+  const [sheetFor, setSheetFor] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const sheetPart = sheetFor !== null ? contents.find((c) => c.partId === sheetFor) : undefined;
+  const closeSheet = (): void => {
+    setSheetFor(null);
+    setConfirmRemove(false);
+  };
   return (
     <>
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-3" data-testid="nest-density-card">
@@ -223,18 +251,36 @@ export function BuildDetails(props: BuildDetailsProps) {
           <summary className="cursor-pointer text-sm font-bold text-slate-700 max-lg:py-2.5">מה בעוגה הזו ({HE.parts(contents.length)} שונים)</summary>
           <ul className="mt-2 flex flex-col gap-1 text-sm" data-testid="nest-contents">
             {contents.map((c) => (
-              <li key={c.partId}>
+              <li key={c.partId} className="flex items-center gap-1">
                 <button
                   type="button"
                   aria-pressed={isolate === c.partId}
                   title="הצג רק את החלק הזה בעוגה"
                   onClick={() => onIsolateChange(isolate === c.partId ? null : c.partId)}
-                  className={`flex w-full items-center gap-2 rounded px-2 py-1 text-start hover:bg-slate-100 max-lg:min-h-11 ${isolate === c.partId ? "bg-blue-50 ring-1 ring-blue-300" : ""}`}
+                  className={`flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1 text-start hover:bg-slate-100 max-lg:min-h-11 ${isolate === c.partId ? "bg-blue-50 ring-1 ring-blue-300" : ""}`}
                 >
                   <span className="h-3 w-3 flex-none rounded-sm" style={{ background: colorOf(c.partId) }} />
                   <span className="min-w-0 flex-1 truncate" dir="ltr">{nameOf(c.partId)}</span>
+                  {tagsOf?.(c.partId)}
+                  {partActions && partActions.lockedOf(c.partId) > 0 && (
+                    <span className="flex-none text-xs text-slate-600" data-testid={`nest-contents-locked-${c.partId}`}>
+                      🔒 נעול{partActions.lockedOf(c.partId) < c.count ? ` (${partActions.lockedOf(c.partId)})` : ""}
+                    </span>
+                  )}
                   <span className="flex-none text-slate-500">×{c.count}</span>
                 </button>
+                {partActions && (
+                  <button
+                    type="button"
+                    aria-label={`פעולות על ${nameOf(c.partId)}`}
+                    title="נעילה והסרה"
+                    data-testid={`nest-contents-actions-${c.partId}`}
+                    onClick={() => (sheetFor === c.partId ? closeSheet() : (setSheetFor(c.partId), setConfirmRemove(false)))}
+                    className="flex-none rounded px-2 py-1 text-slate-500 hover:bg-slate-100 max-lg:min-h-11 max-lg:min-w-11"
+                  >
+                    ⋯
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -243,7 +289,75 @@ export function BuildDetails(props: BuildDetailsProps) {
               הצג את כל החלקים
             </button>
           )}
+          {partActions && (
+            <div className="mt-2 flex flex-col gap-2">
+              <SecondaryButton onClick={partActions.onRenest} disabled={partActions.busy || partActions.lockedTotal === 0 || partActions.lockedTotal === build.placements.length} testId="nest-renest-unlocked">
+                קנן מחדש את הלא-נעולים
+              </SecondaryButton>
+              {partActions.lockedTotal === 0 && <p className="text-xs text-slate-400">נעלו חלקים (⋯) כדי לקנן מחדש רק את השאר סביבם.</p>}
+              {!partActions.desktop && <DesktopOnlyLine whatHe="הזזה וסיבוב של חלקים בעוגה." testId="nest-edit-desktop-only" />}
+            </div>
+          )}
         </details>
+        {partActions && sheetPart && (
+          <div
+            className="z-40 max-lg:fixed max-lg:inset-0 max-lg:flex max-lg:items-end max-lg:bg-slate-900/40"
+            role="dialog"
+            aria-label={`פעולות על ${nameOf(sheetPart.partId)}`}
+            data-testid="nest-part-sheet"
+            onClick={closeSheet}
+          >
+            <div className="flex w-full flex-col gap-2 rounded-md border border-slate-200 bg-white p-3 max-lg:rounded-b-none max-lg:rounded-t-2xl max-lg:border-0 max-lg:p-4 max-lg:shadow-xl" onClick={(e) => e.stopPropagation()}>
+              <p className="truncate text-sm font-bold text-slate-800" dir="ltr">
+                {nameOf(sheetPart.partId)} ×{sheetPart.count}
+              </p>
+              <label className="flex items-center gap-2 text-sm max-lg:min-h-11 max-lg:gap-3">
+                <input
+                  type="checkbox"
+                  className="max-lg:h-5 max-lg:w-5"
+                  checked={partActions.lockedOf(sheetPart.partId) === sheetPart.count}
+                  disabled={partActions.busy}
+                  data-testid="nest-part-sheet-lock"
+                  onChange={(e) => partActions.onLock(sheetPart.partId, e.target.checked)}
+                />
+                נעל במקום{sheetPart.count > 1 ? ` (${sheetPart.count} עותקים)` : ""}
+              </label>
+              {confirmRemove ? (
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span>להסיר {sheetPart.count > 1 ? `${sheetPart.count} עותקים` : "את החלק"} מהעוגה? הם יחזרו לתור.</span>
+                  <button
+                    type="button"
+                    className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-red-700 max-lg:min-h-11"
+                    data-testid="nest-part-sheet-remove-confirm"
+                    onClick={() => {
+                      partActions.onRemove(sheetPart.partId);
+                      closeSheet();
+                    }}
+                  >
+                    כן, הסר
+                  </button>
+                  <SecondaryButton onClick={() => setConfirmRemove(false)}>ביטול</SecondaryButton>
+                </div>
+              ) : (
+                <SecondaryButton onClick={() => setConfirmRemove(true)} disabled={partActions.busy} testId="nest-part-sheet-remove">
+                  הסר מהעוגה
+                </SecondaryButton>
+              )}
+              <SecondaryButton
+                onClick={() => {
+                  onIsolateChange(sheetPart.partId);
+                  closeSheet();
+                }}
+                testId="nest-part-sheet-isolate"
+              >
+                הצג רק אותו
+              </SecondaryButton>
+              <SecondaryButton onClick={closeSheet} testId="nest-part-sheet-close">
+                סגור
+              </SecondaryButton>
+            </div>
+          </div>
+        )}
     </>
   );
 }

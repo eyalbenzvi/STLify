@@ -37,7 +37,8 @@ import { NEST_TEMPLATES_KEY } from "@/lib/parts/keys/nest";
 import { buildNestPackage } from "@/lib/nesting/exportBuild";
 import { minimalInterlockRemoval } from "@/lib/nesting/interlock";
 import { buildId, buildReportHtml, partColor } from "@/lib/nesting/report";
-import type { NestPart, NestResult } from "@/lib/nesting/types";
+import { editKey } from "@/lib/nesting/editSession";
+import type { BuildResult, NestPart, NestResult, Placement } from "@/lib/nesting/types";
 import { loadStlFile, normalizePartName, parseQuantityCsv } from "@/lib/parts/intake";
 import { NEST_POOL_KEY, PREP_HANDOFF_KEY, PREP_RETURN_KEY, storeDelete, storeGet, storeSet } from "@/lib/parts/poolStore";
 import { MjfViewer, type ViewerInstances } from "./MjfViewer";
@@ -55,6 +56,10 @@ import {
   type StepDef,
 } from "./ModuleShell";
 import { DebugPanel } from "./nest/DebugPanel";
+import { EditPanel } from "./nest/EditPanel";
+import { EditScene } from "./nest/EditScene";
+import { useBuildEditor } from "./nest/useBuildEditor";
+import { useIsDesktop } from "./nest/useIsDesktop";
 import { ExportPanel, RatesCard, TargetPicker } from "./nest/ExportPanel";
 import { PartPreviewCard, PartPreviewSheet } from "./nest/PartPreview";
 import { BuildDetails, ResultPanel } from "./nest/ResultPanel";
@@ -413,31 +418,50 @@ export function NestModule() {
     return [...counts.entries()].map(([partId, count]) => ({ partId, count }));
   }, [build]);
 
+  // --- Manual editing (F-09) -----------------------------------------------
+  const isDesktop = useIsDesktop();
+  const enginePartsRef = useRef<() => NestPart[]>(() => []);
+  const editor = useBuildEditor({
+    parts: useCallback(() => enginePartsRef.current(), []),
+    machine,
+    settings,
+    nameOf: useCallback(
+      (partId: string) => pool.find((p) => p.id === partId)?.name ?? result?.nestedParts?.find((p) => p.id === partId)?.name ?? partId,
+      [pool, result]
+    ),
+  });
+  /** What the view draws: the draft while editing, the build otherwise. */
+  const viewPlacements: Placement[] | null = editor.active ? editor.placements : (build?.placements ?? null);
+  const editorSelected = editor.active ? editor.selected : null;
+
   const instances = useMemo<ViewerInstances[]>(() => {
-    if (!build) return [];
-    const groups = new Map<string, number[]>();
-    build.placements.forEach((pl, i) => {
-      const g = groups.get(pl.partId) ?? [];
-      g.push(i);
-      groups.set(pl.partId, g);
+    if (!viewPlacements) return [];
+    // While editing, the selected part is blue and locked parts are dark.
+    const groups = new Map<string, { partId: string; state: "plain" | "locked" | "selected"; list: number[] }>();
+    viewPlacements.forEach((pl, i) => {
+      const state = editorSelected !== null && editKey(pl) === editorSelected ? "selected" : pl.locked ? "locked" : "plain";
+      const key = `${pl.partId}|${state}`;
+      const g = groups.get(key) ?? { partId: pl.partId, state, list: [] };
+      g.list.push(i);
+      groups.set(key, g);
     });
     const out: ViewerInstances[] = [];
-    for (const [partId, list] of groups) {
+    for (const [key, { partId, state, list }] of groups) {
       if (isolate && isolate !== partId) continue;
       const part = pool.find((p) => p.id === partId);
       const composite = part ? null : result?.nestedParts?.find((p) => p.id === partId);
       if (!part && !composite) continue;
       const matrices = new Float32Array(list.length * 16);
-      list.forEach((pi, n) => placementMatrix(build.placements[pi].rotation, build.placements[pi].translationMm, matrices, n * 16));
+      list.forEach((pi, n) => placementMatrix(viewPlacements[pi].rotation, viewPlacements[pi].translationMm, matrices, n * 16));
       out.push({
-        key: partId,
+        key,
         mesh: part ? derive(part).display : proxyOf((composite as NestPart).mesh),
-        color: colorOf(partId),
+        color: state === "selected" ? "#2563eb" : state === "locked" ? "#334155" : colorOf(partId),
         matrices,
       });
     }
     return out;
-  }, [build, pool, result, isolate, colorOf]);
+  }, [viewPlacements, editorSelected, pool, result, isolate, colorOf]);
 
   const quantities = build ? buildQuantities(build.fusedVolumeMm3, build.heightMm, machine, material) : null;
 
@@ -496,6 +520,70 @@ export function NestModule() {
         orientation: p.orientation, volumeMm3: d.volumeMm3, orderRef: p.orderRef || undefined,
       };
     });
+
+  // The parts exactly as the engine had them for the result on screen.
+  const engineParts = useCallback((): NestPart[] => result?.nestedParts ?? runParts(), [result, runParts]);
+  useEffect(() => {
+    enginePartsRef.current = engineParts;
+  }, [engineParts]);
+
+  /** Put an edited build into the result; removed parts go back to the queue. */
+  const applyEdit = (edited: BuildResult, removed: { partId: string; instance: number }[], reasonHe: string): void => {
+    if (!result) return;
+    const unplaced = result.unplaced.map((u) => ({ ...u }));
+    let gone = 0;
+    for (const r of removed) {
+      const cage = result.cages?.find((c) => c.cageId === r.partId);
+      const kit = result.kits?.find((k) => k.kitId === r.partId);
+      const inside = cage?.contents ?? kit?.contents ?? [{ partId: r.partId, count: 1 }];
+      for (const c of inside) {
+        gone += c.count;
+        const entry = unplaced.find((u) => u.partId === c.partId);
+        if (entry) entry.count += c.count;
+        else unplaced.push({ partId: c.partId, count: c.count, reason: "nextBuild", reasonHe });
+      }
+    }
+    setResult({ ...result, builds: result.builds.map((b) => (b.index === edited.index ? edited : b)), placed: result.placed - gone, unplaced });
+    // An edited build is a different build: it has not been exported.
+    setExported((list) => list.filter((i) => i !== edited.index));
+    setExportAnyway(false);
+  };
+
+  const [listBusy, setListBusy] = useState(false);
+  const lockParts = (partId: string, locked: boolean): void => {
+    if (!result || !build) return;
+    const next = { ...build, placements: build.placements.map((pl) => (pl.partId === partId ? { ...pl, locked: locked || undefined } : pl)) };
+    setResult({ ...result, builds: result.builds.map((b) => (b.index === build.index ? next : b)) });
+  };
+  const editFromList = async (edit: { mode: "remove"; remove: { partId: string; instance: number }[] } | { mode: "renest" }): Promise<void> => {
+    if (!result || !build || listBusy) return;
+    setListBusy(true);
+    try {
+      const r = await runMjfJob("nestEdit", { parts: engineParts(), machine, settings: runMeta.current?.settings ?? settings, build, edit }).promise;
+      applyEdit(r.build, r.removed, edit.mode === "remove" ? "הוסר מהעוגה ביד; ממתין לעוגה הבאה" : "לא נמצא לו מקום סביב החלקים הנעולים; ממתין לעוגה הבאה");
+      const locked = build.placements.filter((pl) => pl.locked).length;
+      setMessages([
+        edit.mode === "remove"
+          ? { tone: "info", text: `${HE.parts(r.removed.length)} הוסרו מהעוגה וחזרו לתור.` }
+          : r.removed.length === 0
+            ? { tone: "info", text: `${build.placements.length - locked} חלקים שובצו מחדש סביב ${locked} נעולים.` }
+            : { tone: "warn", text: `${build.placements.length - locked - r.removed.length} מתוך ${build.placements.length - locked} שובצו מחדש. ${r.removed.length} חזרו לתור: אין להם מקום סביב החלקים הנעולים.` },
+      ]);
+    } catch (err) {
+      setMessages([{ tone: "error", text: `העדכון נכשל: ${err instanceof Error ? err.message : "שגיאה לא צפויה"}` }]);
+    } finally {
+      setListBusy(false);
+    }
+  };
+  const editStartRef = useRef<HTMLButtonElement>(null);
+  const saveEdit = async (): Promise<void> => {
+    const saved = await editor.save();
+    if (!saved) return;
+    applyEdit(saved.build, saved.removed, "הוסר מהעוגה בעריכה ידנית; ממתין לעוגה הבאה");
+    editor.close();
+    setMessages([{ tone: "info", text: `השינויים נשמרו. העוגה ${saved.build.index + 1} סומנה ״נערכה ידנית״${saved.removed.length > 0 ? `, ו-${HE.parts(saved.removed.length)} חזרו לתור` : ""}.` }]);
+    setTimeout(() => editStartRef.current?.focus(), 0);
+  };
 
   // --- Locked parts --------------------------------------------------------
   const [editing, setEditing] = useState(false);
@@ -669,11 +757,13 @@ export function NestModule() {
   const hasParts = included.length > 0;
   const hasBuilds = !!result && !running && result.builds.length > 0;
   const steps: StepDef[] = [
-    { id: "parts", labelHe: "חלקים", enabled: !running, done: hasParts },
-    { id: "settings", labelHe: "הגדרות", enabled: hasParts && !running, done: !!result },
+    // While a build is being edited by hand the stepper is locked: the draft
+    // is saved or dropped first.
+    { id: "parts", labelHe: "חלקים", enabled: !running && !editor.active, done: hasParts },
+    { id: "settings", labelHe: "הגדרות", enabled: hasParts && !running && !editor.active, done: !!result },
     { id: "run", labelHe: "קינון", enabled: running, done: !!result && !running },
     { id: "result", labelHe: "תוצאה", enabled: !!result && !running, done: !!result && !running },
-    { id: "export", labelHe: "ייצוא", enabled: hasBuilds, done: exported.length > 0 },
+    { id: "export", labelHe: "ייצוא", enabled: hasBuilds && !editor.active, done: exported.length > 0 },
   ];
 
   const set = <K extends keyof MjfNestSettings>(key: K, value: MjfNestSettings[K]): void => {
@@ -894,6 +984,20 @@ export function NestModule() {
         </button>
       </div>
     );
+  } else if (step === "result" && result && editor.active && isDesktop) {
+    panel = (
+      <EditPanel
+        editor={editor}
+        buildNumber={activeBuild + 1}
+        nameOf={nameOf}
+        colorOf={colorOf}
+        onSave={() => void saveEdit()}
+        onExit={() => {
+          editor.close();
+          setTimeout(() => editStartRef.current?.focus(), 0);
+        }}
+      />
+    );
   } else if (step === "result" && result) {
     panel = (
       <ResultPanel
@@ -914,6 +1018,27 @@ export function NestModule() {
         onToExport={() => setStep("export")}
         onToSettings={() => setStep("settings")}
         debugPanel={debugPanel}
+        editControls={
+          build && isDesktop ? (
+            <div className="flex flex-col gap-1">
+              <button
+                ref={editStartRef}
+                type="button"
+                data-testid="nest-edit-start"
+                disabled={editor.busy !== null || listBusy}
+                onClick={() => void editor.start(build)}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-300"
+              >
+                עריכה ידנית
+              </button>
+              {editor.busy && <JobProgress fraction={0.3} labelHe={editor.busy} />}
+              {editor.note && !editor.active && <Notice tone={editor.note.tone}>{editor.note.text}</Notice>}
+              {build.manuallyEdited && <p className="text-xs text-slate-500" data-testid="nest-edited-flag">העוגה נערכה ידנית.</p>}
+            </div>
+          ) : build?.manuallyEdited ? (
+            <p className="text-xs text-slate-500" data-testid="nest-edited-flag">העוגה נערכה ידנית.</p>
+          ) : null
+        }
       >
         {build && quantities && (
           <BuildDetails
@@ -927,6 +1052,15 @@ export function NestModule() {
             contents={contents}
             colorOf={colorOf}
             nameOf={nameOf}
+            partActions={{
+              busy: listBusy,
+              lockedOf: (partId) => build.placements.filter((pl) => pl.partId === partId && pl.locked).length,
+              onLock: lockParts,
+              onRemove: (partId) => void editFromList({ mode: "remove", remove: build.placements.filter((pl) => pl.partId === partId).map((pl) => ({ partId: pl.partId, instance: pl.instance })) }),
+              onRenest: () => void editFromList({ mode: "renest" }),
+              lockedTotal: build.placements.filter((pl) => pl.locked).length,
+              desktop: isDesktop,
+            }}
           />
         )}
       </ResultPanel>
@@ -1023,6 +1157,18 @@ export function NestModule() {
       overlay={hasZones || zonesPreview ? <ZonesOverlay shown={showZones} onToggle={setShowZones} /> : undefined}
     >
       {(hasZones || zonesPreview) && showZones && <ZonesScene settings={settings} />}
+      {editor.active && editor.frame && isDesktop && step === "result" && (
+        <EditScene
+          frame={editor.frame}
+          records={editor.records}
+          selected={editor.selected}
+          pending={editor.pending}
+          busy={editor.busy !== null}
+          onSelect={editor.select}
+          onTryMove={editor.tryMove}
+          onDrop={() => void editor.confirm()}
+        />
+      )}
     </MjfViewer>
   );
 

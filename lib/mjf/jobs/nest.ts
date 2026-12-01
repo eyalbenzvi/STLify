@@ -8,9 +8,20 @@
 
 import { getGeometryKernel } from "@/lib/geometry/kernel";
 import { nestWithCages } from "@/lib/nesting/cages";
-import { editBuild, nestBuilds, type BuildEdit } from "@/lib/nesting/engine";
+import {
+  checkPlacement,
+  editBuild,
+  editMask,
+  editSessionData,
+  nestBuilds,
+  type BuildEdit,
+  type BuildEditRequest,
+  type EditSessionData,
+  type PlacementCheck,
+} from "@/lib/nesting/engine";
+import type { PartMask } from "@/lib/nesting/partMask";
 import type { MjfNestSettings } from "@/lib/nesting/settings";
-import type { BuildResult, NestPart, NestResult } from "@/lib/nesting/types";
+import type { BuildResult, NestPart, NestResult, Placement } from "@/lib/nesting/types";
 import type { MjfMachineProfile } from "../profiles";
 import type { MjfJobHandlers } from "./context";
 
@@ -21,9 +32,30 @@ export interface NestJobMap {
       machine: MjfMachineProfile;
       settings: MjfNestSettings;
       build: BuildResult;
-      edit: { mode: "remove"; remove: { partId: string; instance: number }[] } | { mode: "rearrange" };
+      edit: BuildEditRequest;
     };
     output: BuildEdit;
+  };
+  /** Lattice positions and collision masks of a build, for the manual editor. */
+  nestEditSession: {
+    input: { parts: NestPart[]; machine: MjfMachineProfile; settings: MjfNestSettings; build: BuildResult };
+    output: EditSessionData;
+  };
+  /** The collision mask of one part turned to `rotation`. */
+  nestEditMask: {
+    input: { part: NestPart; machine: MjfMachineProfile; settings: MjfNestSettings; rotation: number[] };
+    output: PartMask;
+  };
+  /** Exact check of one moved part against the rest of its build. */
+  nestEditCheck: {
+    input: {
+      parts: NestPart[];
+      machine: MjfMachineProfile;
+      settings: MjfNestSettings;
+      placements: Placement[];
+      moved: { partId: string; instance: number };
+    };
+    output: PlacementCheck;
   };
   nest: {
     input: {
@@ -43,7 +75,22 @@ export const nestHandlers: MjfJobHandlers<NestJobMap> = {
     return editBuild(input.parts, input.machine, input.settings, input.build, input.edit, {
       onProgress: ctx.onProgress,
       shouldStop: () => ctx.isCancelled(),
+      checkpoint: ctx.checkpoint,
     });
+  },
+
+  async nestEditSession(input, ctx) {
+    ctx.onProgress(0.2, "מכין את העוגה לעריכה");
+    await ctx.checkpoint();
+    return editSessionData(input.parts, input.machine, input.settings, input.build);
+  },
+
+  async nestEditMask(input) {
+    return editMask(input.part, input.machine, input.settings, input.rotation);
+  },
+
+  async nestEditCheck(input) {
+    return checkPlacement(input.parts, input.machine, input.settings, input.placements, input.moved);
   },
 
   async nest(input, ctx) {

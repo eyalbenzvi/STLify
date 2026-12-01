@@ -177,6 +177,12 @@ class ShapeCache {
   }
 }
 
+/** Largest growth factor of the export scale above 1 (0 when none). */
+function scaleGrowth(settings: MjfNestSettings): number {
+  const s = settings.exportScale;
+  return s ? Math.max(0, s[0] - 1, s[1] - 1, s[2] - 1) : 0;
+}
+
 function makeFrame(machine: MjfMachineProfile, settings: MjfNestSettings): Frame {
   const h = settings.voxelMm;
   const v = machine.buildVolumeMm;
@@ -201,7 +207,9 @@ function makeFrame(machine: MjfMachineProfile, settings: MjfNestSettings): Frame
     nx: Math.max(0, nx),
     ny: Math.max(0, ny),
     nz: Math.max(0, nz),
-    pad: Math.ceil(maxSpacing / h) + 5,
+    // Room for the widest halo: the spacing, the repair passes' extra voxels
+    // and, when an export scale is set, the reserve that covers the growth.
+    pad: Math.ceil(maxSpacing / h) + 5 + Math.ceil((scaleGrowth(settings) * 1200) / h),
     originMm,
     chamberVolumeMm3: v.x * v.y * v.z,
     chamberAreaMm2: v.x * v.y,
@@ -273,8 +281,7 @@ function extraMatrices(part: NestPart, byMode: number[]): number[][] {
 
 function prepareParts(parts: NestPart[], frame: Frame, settings: MjfNestSettings): PreparedPart[] {
   const usable = { x: frame.nx * frame.h, y: frame.ny * frame.h, z: frame.nz * frame.h };
-  const scale = settings.exportScale;
-  const growth = scale ? Math.max(0, scale[0] - 1, scale[1] - 1, scale[2] - 1) : 0;
+  const growth = scaleGrowth(settings);
   let largest = 0;
   if (growth > 0) {
     for (const part of parts) {
