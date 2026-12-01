@@ -83,3 +83,29 @@ export function massProperties(mesh: MeshData): MassProperties {
 export function massGrams(volumeMm3: number, densityGCm3: number): number {
   return (volumeMm3 / 1000) * densityGCm3;
 }
+
+/**
+ * Mass and centre of gravity of a part that keeps loose powder sealed inside
+ * it. The scale reads fused material PLUS trapped powder, and the centre of
+ * gravity moves toward the cavity that holds it.
+ */
+export function massWithTrappedPowder(
+  mass: MassProperties,
+  partDensityGCm3: number,
+  powderDensityGCm3: number,
+  cavities: { volumeMm3: number; centroid: { x: number; y: number; z: number } }[]
+): { fusedGrams: number; powderGrams: number; totalGrams: number; centerMm: { x: number; y: number; z: number } } {
+  const fusedGrams = massGrams(mass.volumeMm3, partDensityGCm3);
+  let powderGrams = 0;
+  let x = mass.centerMm.x * fusedGrams, y = mass.centerMm.y * fusedGrams, z = mass.centerMm.z * fusedGrams;
+  for (const c of cavities) {
+    const g = massGrams(c.volumeMm3, powderDensityGCm3);
+    powderGrams += g;
+    x += c.centroid.x * g;
+    y += c.centroid.y * g;
+    z += c.centroid.z * g;
+  }
+  const totalGrams = fusedGrams + powderGrams;
+  const safe = totalGrams > 0 ? totalGrams : 1;
+  return { fusedGrams, powderGrams, totalGrams, centerMm: { x: x / safe, y: y / safe, z: z / safe } };
+}

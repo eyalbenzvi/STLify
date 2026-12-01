@@ -63,6 +63,9 @@ import { DrainCard } from "./prep/DrainCard";
 import { CostEstimateCard, ExportPanel } from "./prep/ExportPanel";
 import { FindingsList } from "./prep/FindingsList";
 import { LightenCard } from "./prep/LightenCard";
+import { MassPanel, centreOfGravity } from "./prep/MassPanel";
+import { useDesktop } from "./prep/useDesktop";
+import { useViewerTools } from "./prep/ViewerTools";
 import { overlayColors } from "./prep/overlayColors";
 import { RepairWizard } from "./prep/RepairWizard";
 import { RulesEditor } from "./prep/RulesEditor";
@@ -175,6 +178,10 @@ export function PrepModule() {
   const [nestQuantity, setNestQuantity] = useState(1);
 
   const material = getMjfMaterial(materialId);
+  const desktop = useDesktop();
+  const [showCog, setShowCog] = useState(false);
+  // Measuring and sectioning act on the part itself, not on a proposal.
+  const tools = useViewerTools({ mesh, desktop, enabled: !preview && step !== "load" });
   const rules = useMemo(() => designRulesFor(materialId, ruleEdits[materialId]), [materialId, ruleEdits]);
   const preset = SCENARIO_PRESETS.find((p) => p.id === presetId) ?? SCENARIO_PRESETS[0];
 
@@ -1054,6 +1061,7 @@ export function PrepModule() {
               <dt className="text-slate-500">שטח פנים</dt>
               <dd>{(report.mass.surfaceAreaMm2 / 100).toFixed(1)} סמ״ר</dd>
             </dl>
+            <MassPanel report={report} material={material} showCog={showCog} onShowCogChange={setShowCog} />
             {orientation && (
               <div className="rounded-md border border-slate-200 p-3 text-sm" data-testid="prep-orientation">
                 <p className="font-bold text-slate-700">כיוון הדפסה מומלץ: {orientation[0].labelHe}</p>
@@ -1266,6 +1274,7 @@ export function PrepModule() {
   }
 
 
+  const cog = report ? centreOfGravity(report, material) : { x: 0, y: 0, z: 0 };
   const statusTone = report && !report.printable ? "error" : report?.warnCount ? "warn" : report ? "ok" : undefined;
   return (
     <ModuleShell
@@ -1326,15 +1335,26 @@ export function PrepModule() {
                     <CameraFocus point={focus.point} focusKey={focus.key} distanceMm={Math.max(12, Math.max(report.mass.sizeMm.x, report.mass.sizeMm.y, report.mass.sizeMm.z) * 0.45)} />
                   )}
                   {preview?.extra}
+                  {tools.partChildren}
+                  {showCog && report && !preview && step === "check" && (
+                    <group position={[cog.x, cog.y, cog.z]}>
+                      <mesh renderOrder={22}>
+                        <sphereGeometry args={[Math.max(0.6, Math.max(report.mass.sizeMm.x, report.mass.sizeMm.y, report.mass.sizeMm.z) * 0.02), 20, 12]} />
+                        <meshBasicMaterial color="#f97316" depthTest={false} transparent />
+                      </mesh>
+                      <axesHelper args={[Math.max(4, Math.max(report.mass.sizeMm.x, report.mass.sizeMm.y, report.mass.sizeMm.z) * 0.12)]} renderOrder={22} />
+                    </group>
+                  )}
                 </>
               }
+              overlay={tools.overlay}
               onPick={
                 picking && step === "improve"
                   ? (point, normal) => {
                       setHoleSpecs((list) => [...list, { id: holeId++, kind: "manual", point, normal, diameterMm: drainDiameter }]);
                       setDrainDirty(true);
                     }
-                  : undefined
+                  : tools.onPick
               }
             />
             {preview?.legendHe && (
