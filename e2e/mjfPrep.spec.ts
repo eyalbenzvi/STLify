@@ -50,7 +50,7 @@ async function countPixels(page: Page, kind: "orange" | "blue" | "red"): Promise
 const grams = async (page: Page): Promise<number> =>
   Number((await page.getByTestId("kpi-weight").innerText()).replace(/[^\d.]/g, ""));
 
-test("asks about units, checks, lightens, drains, analyses and exports", async ({ page }) => {
+test("asks about units, checks, lightens, drains, edits the holes and undoes", async ({ page }) => {
   const assertQuiet = watchForErrors(page);
   await openPrep(page);
 
@@ -125,6 +125,27 @@ test("asks about units, checks, lightens, drains, analyses and exports", async (
   await expect(page.getByTestId("kpi-trapped")).toBeVisible({ timeout: 90_000 });
   await page.getByTestId("prep-drain").click();
   await expect(page.getByTestId("kpi-trapped")).toHaveCount(0, { timeout: 120_000 });
+  assertQuiet();
+});
+
+// The second half of the same journey, as its own test: together they ran
+// 1.9 minutes against a 2 minute limit (every step re-checks a 165,000
+// triangle hollow part), and timed out whenever the machine was busy.
+test("analyses the strength of the lightened, drained part and exports it", async ({ page }) => {
+  // The solve at the default accuracy is most of this test (about 50 s of 80).
+  test.setTimeout(180_000);
+  const assertQuiet = watchForErrors(page);
+  await openPrep(page);
+  await page.getByTestId("prep-file-input").setInputFiles(sample("trimesh_featuretype.stl"));
+  await page.getByTestId("prep-unit-accept").click();
+  await expect(page.getByTestId("prep-readiness")).toBeVisible({ timeout: 90_000 });
+  await page.getByTestId("step-improve").click();
+  await page.getByTestId("prep-lighten").click();
+  await expect(page.getByTestId("kpi-trapped")).toBeVisible({ timeout: 120_000 });
+  // One click plans and drills.
+  await page.getByTestId("prep-drain").click();
+  await expect(page.getByTestId("prep-history")).toContainText("חורי ניקוז", { timeout: 120_000 });
+  await expect(page.getByTestId("kpi-trapped")).toHaveCount(0);
 
   // Strength: a bending load gives a verdict and a finite safety factor.
   await page.getByTestId("step-strength").click();
