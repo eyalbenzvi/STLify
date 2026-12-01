@@ -15,7 +15,6 @@ import { useWakeLock } from "@/lib/ui/useWakeLock";
 import type { MeshData } from "@/lib/geometry/meshData";
 import { downloadBlob } from "@/lib/export/download";
 import { meshDataToBinaryStl } from "@/lib/export/stlData";
-import { StlImportError } from "@/lib/import/stl";
 import type { Finding, PartReport } from "@/lib/mjf/checks";
 import { runMjfJob, MjfJobCancelled, type MjfJobHandle } from "@/lib/mjf/client";
 import { standalonePartEstimate } from "@/lib/mjf/cost";
@@ -32,7 +31,7 @@ import {
 } from "@/lib/mjf/profiles";
 import { UNIT_LABEL_HE, UNIT_SCALE, type LengthUnit, type UnitGuess } from "@/lib/mjf/units";
 import { ORIENTATIONS, rotateMesh } from "@/lib/nesting/orientations";
-import { loadStlBuffer, toMillimetres } from "@/lib/parts/intake";
+import { importErrorTextHe, loadPartFile, loadStlBuffer, PART_FILE_ACCEPT, toMillimetres, type LoadedPart } from "@/lib/parts/intake";
 import {
   MJF_PREFS_KEY,
   NEST_POOL_KEY,
@@ -46,6 +45,7 @@ import {
 import { SCENARIO_PRESETS, type BoxSide, type RegionPreview, type StrengthResult, type StrengthScenario } from "@/lib/strength";
 import { MjfViewer, type ViewerMarker } from "./MjfViewer";
 import { newId, type PoolPart } from "./nestPool";
+import { StepImportPanel } from "./StepImportPanel";
 import {
   DropZone,
   JobProgress,
@@ -253,25 +253,34 @@ export function PrepModule() {
     [runCheck, materialId, clearStrength, resetDrain]
   );
 
-  const receive = useCallback(
-    (partName: string, buffer: ArrayBuffer) => {
-      try {
-        const loaded = loadStlBuffer(partName, buffer);
-        setMessage(null);
-        setOrigin(null);
-        if (loaded.guess.confident) void accept(partName, loaded.rawMesh, "mm");
-        else {
-          setStepRaw("load");
-          setPending({ name: partName, rawMesh: loaded.rawMesh, guess: loaded.guess });
-        }
-      } catch (err) {
-        setMessage({
-          tone: "error",
-          text: err instanceof StlImportError ? err.message : "הקובץ לא נקרא. ודאו שזה קובץ STL תקין.",
-        });
+  const receiveLoaded = useCallback(
+    (loaded: LoadedPart) => {
+      setMessage(null);
+      setOrigin(null);
+      if (loaded.guess.confident) void accept(loaded.name, loaded.rawMesh, "mm");
+      else {
+        setStepRaw("load");
+        setPending({ name: loaded.name, rawMesh: loaded.rawMesh, guess: loaded.guess });
       }
     },
     [accept]
+  );
+
+  const receive = useCallback(
+    (partName: string, buffer: ArrayBuffer) => {
+      try {
+        receiveLoaded(loadStlBuffer(partName, buffer));
+      } catch (err) {
+        setMessage({ tone: "error", text: importErrorTextHe(err, partName) });
+      }
+    },
+    [receiveLoaded]
+  );
+
+  // A file from the picker or a drop: STL is parsed, STEP is converted first.
+  const receiveFile = useCallback(
+    (file: File) => void loadPartFile(file).then(receiveLoaded, (err) => setMessage({ tone: "error", text: importErrorTextHe(err, file.name) })),
+    [receiveLoaded]
   );
 
   // The part being worked on is kept on the device, so a reload, a closed
@@ -809,11 +818,13 @@ export function PrepModule() {
     panel = (
       <div className="flex flex-col gap-3">
         <DropZone
-          titleHe="גררו לכאן קובץ STL"
+          titleHe="גררו לכאן קובץ STL או STEP"
           hintHe="אפשר לגרור לכל מקום במסך, או ללחוץ לבחירת קובץ. הקובץ נשאר במחשב הזה ואינו נשלח לשום מקום."
-          onFiles={(files) => void files[0].arrayBuffer().then((b) => receive(files[0].name, b))}
+          accept={PART_FILE_ACCEPT}
+          onFiles={(files) => receiveFile(files[0])}
           testId="prep-file-input"
         />
+        <StepImportPanel screen="prep" onFiles={(files) => receiveFile(files[0])} />
         {pending && (
           <Notice tone="warn" testId="prep-unit-question">
             <p className="mb-2">{pending.guess.questionHe} באילו יחידות הוא שורטט?</p>
@@ -1125,7 +1136,7 @@ export function PrepModule() {
       steps={steps}
       activeStep={step}
       onStep={(id) => setStep(id as StepId)}
-      onDropFiles={busy ? undefined : (files) => void files[0].arrayBuffer().then((b) => receive(files[0].name, b))}
+      onDropFiles={busy ? undefined : (files) => receiveFile(files[0])}
       headerExtra={
         <>
           {origin && (
