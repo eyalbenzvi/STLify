@@ -26,6 +26,7 @@ import {
   MJF_MATERIALS,
   getMjfMaterial,
   type MjfCostRates,
+  type MjfDesignRules,
   type MjfNestSettings,
 } from "@/lib/mjf/profiles";
 import { renderThumbnail } from "@/lib/mjf/thumbnail";
@@ -33,6 +34,7 @@ import { useWakeLock } from "@/lib/ui/useWakeLock";
 import { buildNestDebugPackage, nestDebugSnapshot } from "@/lib/nesting/debug";
 import { WARNING_ONLY_SETTINGS, sanitizeNestSettings } from "@/lib/nesting/settings";
 import { NEST_TEMPLATES_KEY } from "@/lib/parts/keys/nest";
+import { PREP_RULES_KEY } from "@/lib/parts/keys/prep";
 import { buildNestPackage, placeMesh } from "@/lib/nesting/exportBuild";
 import { applyLabel } from "@/lib/mjf/labels";
 import { minimalInterlockRemoval } from "@/lib/nesting/interlock";
@@ -159,16 +161,21 @@ export function NestModule() {
 
   // --- Background checks ---------------------------------------------------
   const checkQueue = useRef<Promise<void>>(Promise.resolve());
+  // The thresholds the shop edited in part preparation apply here too:
+  // one part must not pass in one screen and fail in the other.
+  const ruleEdits = useRef<Promise<Record<string, Partial<MjfDesignRules>>> | null>(null);
   const queueCheck = useCallback(
     (part: PoolPart) => {
       const mesh = derive(part).mesh;
       checkQueue.current = checkQueue.current.then(async () => {
         try {
+          ruleEdits.current ??= storeGet<Record<string, Partial<MjfDesignRules>>>(PREP_RULES_KEY).then((e) => e ?? {}, () => ({}));
+          const edits = await ruleEdits.current;
           const report = await runMjfJob("check", {
             mesh,
             machineId: machine.id,
             materialId,
-            rules: designRulesFor(materialId),
+            rules: designRulesFor(materialId, edits[materialId]),
           }).promise;
           const check = {
             errors: report.errorCount,
@@ -616,7 +623,7 @@ export function NestModule() {
       const locked = build.placements.filter((pl) => pl.locked).length;
       setMessages([
         edit.mode === "remove"
-          ? { tone: "info", text: `${HE.parts(r.removed.length)} הוסרו מהעוגה וחזרו לתור.` }
+          ? { tone: "info", text: `${pluralHe(r.removed.length, "חלק אחד הוסר מהעוגה וחזר", "חלקים הוסרו מהעוגה וחזרו")} לתור.` }
           : r.removed.length === 0
             ? { tone: "info", text: `${build.placements.length - locked} חלקים שובצו מחדש סביב ${locked} נעולים.` }
             : { tone: "warn", text: `${build.placements.length - locked - r.removed.length} מתוך ${build.placements.length - locked} שובצו מחדש. ${r.removed.length} חזרו לתור: אין להם מקום סביב החלקים הנעולים.` },
@@ -633,7 +640,7 @@ export function NestModule() {
     if (!saved) return;
     applyEdit(saved.build, saved.removed, "הוסר מהעוגה בעריכה ידנית; ממתין לעוגה הבאה");
     editor.close();
-    setMessages([{ tone: "info", text: `השינויים נשמרו. העוגה ${saved.build.index + 1} סומנה ״נערכה ידנית״${saved.removed.length > 0 ? `, ו-${HE.parts(saved.removed.length)} חזרו לתור` : ""}.` }]);
+    setMessages([{ tone: "info", text: `השינויים נשמרו. העוגה ${saved.build.index + 1} סומנה ״נערכה ידנית״${saved.removed.length > 0 ? `, ${saved.removed.length === 1 ? "וחלק אחד חזר" : `ו-${saved.removed.length} חלקים חזרו`} לתור` : ""}.` }]);
     setTimeout(() => editStartRef.current?.focus(), 0);
   };
 
@@ -676,7 +683,7 @@ export function NestModule() {
               tone: "info",
               text:
                 mode === "remove"
-                  ? `${HE.parts(r.removed.length)} הוצאו מהעוגה וחזרו לתור. לא נשארו חלקים לכודים.`
+                  ? `${pluralHe(r.removed.length, "חלק אחד הוצא מהעוגה וחזר", "חלקים הוצאו מהעוגה וחזרו")} לתור. לא נשארו חלקים לכודים.`
                   : `לא נשארו חלקים לכודים: ${moved > 0 ? `${HE.parts(moved)} קיבלו מקום חדש` : "אף חלק לא קיבל מקום חדש"}${r.removed.length > 0 ? `, ו-${HE.parts(r.removed.length)} שלא נמצא להם מקום חזרו לתור` : ""}.`,
             }
           : { tone: "warn", text: `נשארו ${HE.parts(left)} לכודים גם אחרי הניסיון. אפשר להוציא אותם מהעוגה, או לקנן מחדש בלי מיקום בתוך חללים.` },
@@ -761,7 +768,7 @@ export function NestModule() {
         scaleSection(scale, material.nameHe),
         kitsSection(result.builds[index], result.kits, nameOf),
         ordersSection(orderLines.filter((l) => l.builds.includes(index + 1) || l.missing > 0)),
-        copyIds ? copyIdsSection(copyIds, index, parts, false) : "",
+        copyIds ? copyIdsSection(copyIds, index, parts, pool.some((p) => p.labelField)) : "",
       ].filter(Boolean),
     });
   };
@@ -801,7 +808,8 @@ export function NestModule() {
         // a field for it. The field is in the part's own coordinates, so the
         // label goes on before the copy is moved to its place.
         const fields = new Map(pool.flatMap((p) => (p.labelField ? [[p.id, p.labelField] as const] : [])));
-        let marked = 0;
+        // The hook runs once per carrier (flat 3MF, STL); a copy counts once.
+        const markedIds = new Set<string>();
         const perInstanceMesh =
           copyIds && fields.size > 0
             ? labelHook(
@@ -816,8 +824,8 @@ export function NestModule() {
                     return null;
                   }
                 },
-                (_row, ok) => {
-                  if (ok) marked++;
+                (row, ok) => {
+                  if (ok) markedIds.add(row.id);
                 }
               )
             : undefined;
@@ -828,7 +836,7 @@ export function NestModule() {
           reportHtml: reportFor(index),
           perInstanceMesh,
         });
-        if (perInstanceMesh) engraved.push({ index, marked });
+        if (perInstanceMesh) engraved.push({ index, marked: markedIds.size });
         downloadBlob(blob, `mjf-${id}.zip`);
         await new Promise((r) => setTimeout(r, 150));
       }
@@ -838,7 +846,7 @@ export function NestModule() {
         setMessages([
           {
             tone: "info",
-            text: `מזהה נחרט על ${total} עותקים (בקובץ השטוח ובקובצי ה-STL; בקובץ ה-3MF המשותף כל העותקים חולקים רשת אחת ולכן אינם מסומנים). חלק בלי שדה תווית, או שהמזהה ארוך מהשדה שלו, מופיע בטבלת המזהים בדף העוגה בלבד.`,
+            text: `מזהה הוטבע על ${HE.copies(total)} (בקובץ השטוח ובקובצי ה-STL; בקובץ ה-3MF המשותף כל העותקים חולקים רשת אחת ולכן אינם מסומנים). חלק בלי שדה תווית, או שהמזהה ארוך מהשדה שלו, מופיע בטבלת המזהים בדף העוגה בלבד.`,
           },
         ]);
       }

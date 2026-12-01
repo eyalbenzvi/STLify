@@ -9,7 +9,7 @@
  * position, Esc cancels the move.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { editKey } from "@/lib/nesting/editSession";
 import { JobProgress, Notice, PrimaryButton, SecondaryButton } from "../ModuleShell";
 import type { BuildEditor } from "./useBuildEditor";
@@ -73,6 +73,15 @@ export function EditPanel({ editor, buildNumber, nameOf, colorOf, onSave, onExit
   useEffect(() => {
     root.current?.focus();
   }, []);
+  // The shortcuts are heard by this panel. A button that was pressed and
+  // then disabled or removed (rotate, "yes, remove") and a click in the view
+  // leave the focus on nothing; it comes back here.
+  const selectedCount = records.length;
+  useLayoutEffect(() => {
+    if (busy) return;
+    const active = document.activeElement as (HTMLElement & { disabled?: boolean }) | null;
+    if (!active || active === document.body || active.disabled || !active.isConnected) root.current?.focus();
+  }, [busy, selected, selectedCount, confirmRemove]);
   // A typed position is a decision: it is checked and kept (or refused) at
   // once, without a second Enter. The live check arrives one render after
   // the field's commit, so the confirmation waits for it here.

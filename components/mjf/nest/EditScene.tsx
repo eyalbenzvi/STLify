@@ -147,9 +147,10 @@ export function EditScene({ frame, records, selected, pending, busy, onSelect, o
       {shown && chosen && (
         <group position={shown.centre}>
           <Outline size={shown.size} color={state === "ok" ? "#16a34a" : state === "bad" ? "#dc2626" : "#2563eb"} dashed={state === "bad"} />
-          {/* Left-to-right box: in a right-to-left page a zero-width anchor
-              would let the label grow away from the part instead of centring. */}
-          <Html center zIndexRange={[20, 0]} style={{ pointerEvents: "none", direction: "ltr" }}>
+          {/* The label's box is pinned to the anchor's left edge: in a
+              right-to-left page an unpinned box starts at the anchor and grows
+              leftwards, so "centre" would leave it beside the part. */}
+          <Html center zIndexRange={[20, 0]} style={{ pointerEvents: "none", left: 0, top: 0 }}>
             <span
               dir="rtl"
               data-testid="nest-edit-handle"

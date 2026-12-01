@@ -65,7 +65,7 @@ export function HeatSection({ settings, onSet }: { settings: MjfNestSettings; on
         <div className="grid grid-cols-1 gap-3">
           <NumberInput labelHe="אזהרה כששכבה מותכת מעל" unitHe="% משטח התא" value={settings.heatAreaWarnPct} min={5} max={100} onChange={(v) => onSet("heatAreaWarnPct", v)} hintHe="100 = בלי אזהרה. הערכה, לא נתון של HP" testId="nest-heat-area-pct" />
           <NumberInput labelHe="אזהרה על קפיצה בין שכבות סמוכות" unitHe="% משטח התא" value={settings.heatJumpWarnPct} min={1} max={50} onChange={(v) => onSet("heatJumpWarnPct", v)} hintHe="שינוי חד בשטח גורם לעיוות" testId="nest-heat-jump-pct" />
-          <NumberInput labelHe={`אזהרה על ריכוז בחלון ${settings.heatLocalWindowMm} מ״מ`} unitHe="% מהחלון" value={settings.heatLocalWarnPct} min={10} max={100} onChange={(v) => onSet("heatLocalWarnPct", v)} hintHe="אזור צפוף מקומית מתחמם יותר" testId="nest-heat-local-pct" />
+          <NumberInput labelHe={`אזהרה על ריכוז בחלון ${settings.heatLocalWindowMm} מ״מ`} unitHe="% מהחלון" value={settings.heatLocalWarnPct} min={10} max={100} onChange={(v) => onSet("heatLocalWarnPct", v)} hintHe="100 = כבוי. חלק מלא רחב מהחלון ממלא אותו לבדו, ולכן האזהרה כבויה עד שתבקשו אותה" testId="nest-heat-local-pct" />
         </div>
         <label className="flex items-start gap-2 text-sm max-lg:min-h-11 max-lg:items-center max-lg:gap-3">
           <input type="checkbox" className="mt-1 max-lg:mt-0" checked={settings.heatEnforce} data-testid="nest-heat-enforce" onChange={(e) => onSet("heatEnforce", e.target.checked)} />

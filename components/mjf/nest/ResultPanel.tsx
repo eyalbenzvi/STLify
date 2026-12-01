@@ -257,7 +257,7 @@ export function BuildDetails(props: BuildDetailsProps) {
           />
         </label>
         <details className="rounded-md border border-slate-200 p-3" open>
-          <summary className="cursor-pointer text-sm font-bold text-slate-700 max-lg:py-2.5">מה בעוגה הזו ({HE.parts(contents.length)} שונים)</summary>
+          <summary className="cursor-pointer text-sm font-bold text-slate-700 max-lg:py-2.5">מה בעוגה הזו ({contents.length === 1 ? "חלק אחד" : `${contents.length} חלקים שונים`})</summary>
           <ul className="mt-2 flex flex-col gap-1 text-sm" data-testid="nest-contents">
             {contents.map((c) => (
               <li key={c.partId} className="flex items-center gap-1">

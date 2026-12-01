@@ -181,7 +181,7 @@ export function placementsCsv(build: BuildResult, parts: NestPart[]): string {
 }
 
 function safeName(name: string): string {
-  return name.replace(/\.stl$/i, "").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 60) || "part";
+  return name.replace(/\.(stl|step|stp|3mf|obj)$/i, "").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 60) || "part";
 }
 
 export interface BuildPackageOptions {
