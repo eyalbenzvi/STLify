@@ -266,11 +266,26 @@ export function PrepModule() {
     []
   );
 
+  /**
+   * Reports already computed, by shape. The same shape in the same material
+   * under the same thresholds has the same report: undoing a step, or
+   * switching the material back, need not wait for the check again.
+   */
+  const checked = useRef(new WeakMap<MeshData, Map<string, PartReport>>());
   const runCheck = useCallback(
     async (target: MeshData, material_: string): Promise<PartReport | null> => {
-      const r = await run("בודק את החלק", (o) =>
-        runMjfJob("check", { mesh: target, machineId: machine.id, materialId: material_, rules: designRulesFor(material_, ruleEditsRef.current[material_]) }, o)
-      );
+      const usedRules = designRulesFor(material_, ruleEditsRef.current[material_]);
+      const key = `${material_}|${JSON.stringify(usedRules)}`;
+      const known = checked.current.get(target)?.get(key);
+      const r =
+        known ??
+        (await run("בודק את החלק", (o) => runMjfJob("check", { mesh: target, machineId: machine.id, materialId: material_, rules: usedRules }, o)));
+      if (r && !known) {
+        const byKey = checked.current.get(target) ?? new Map<string, PartReport>();
+        byKey.set(key, r);
+        checked.current.set(target, byKey);
+      }
+      if (known) setMessage(null);
       // A check that failed or was cancelled leaves NO report: the numbers of
       // the previous shape (or material) must not stand in for this one.
       setReport(r);
