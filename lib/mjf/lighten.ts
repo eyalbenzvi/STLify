@@ -152,6 +152,12 @@ export function honeycombVoid(cellMm: number, wallMm: number, axis: "x" | "y" | 
 }
 
 const MAX_LEVELSET_CELLS = 10_000_000;
+/**
+ * Honeycomb: the level-set grid above which the result is known to come out
+ * too heavy (the 200 × 300 mm sample plate: 6.3 million cells, 6.4 million
+ * triangles; the machined sample at 2.2 million cells gives 1.2 million).
+ */
+const MAX_HONEYCOMB_CELLS = 4_500_000;
 
 /**
  * Interior depth that also respects features thinner than a voxel.
@@ -245,6 +251,14 @@ function buildVoid(
   let edge = lattice ? (honeycomb ? Math.min(lattice.wallMm / 2, crossHole / 4) : Math.min(lattice.wallMm / 2, lattice.cellMm / 12)) : Math.max(grid.voxelMm, shell / 3);
   const cells =
     ((bounds.max.x - bounds.min.x) * (bounds.max.y - bounds.min.y) * (bounds.max.z - bounds.min.z)) / edge ** 3;
+  if (cells > MAX_HONEYCOMB_CELLS && cells <= MAX_LEVELSET_CELLS && lattice && honeycomb) {
+    // Refused BEFORE the surface is built: building it and then refusing the
+    // result leaves the page without the memory for its next operation.
+    const coarser = Math.ceil(Math.max(lattice.wallMm, edge * Math.cbrt(cells / MAX_HONEYCOMB_CELLS) * 2) * 10 + 1) / 10;
+    throw new LightenError(
+      `השריג לא נוצר: כוורת עם דופן תא של ${lattice.wallMm} מ״מ בחלק בגודל הזה יוצאת במיליוני משולשים, יותר ממה שהבדיקה, הקינון ותוכנת המכונה מסוגלים לעבד. הגדילו את דופן התא ל-${coarser.toFixed(1)} מ״מ לפחות, או בחרו ריקון בלי שריג.`
+    );
+  }
   if (cells > MAX_LEVELSET_CELLS && lattice && honeycomb) {
     // A coarser grid would thin the walls below what was asked for, silently.
     const possible = edge * Math.cbrt(cells / MAX_LEVELSET_CELLS) * 2;
@@ -713,7 +727,7 @@ export function drillDrainHoles(
     const remaining = left.cavities.filter((c) => c.voxelCount >= 8).reduce((s, c) => s + c.volumeMm3, 0);
     if (remaining > 0) {
       warningsHe.push(
-        `נשארו כ-${(remaining / 1000).toFixed(1)} סמ״ק של חלל סגור שהחורים לא הגיעו אליו. הוסיפו חורים או הגדילו את הקוטר.`
+        `נשארו כ-${remaining < 100 ? `${Math.max(1, Math.round(remaining))} ממ״ק` : `${(remaining / 1000).toFixed(1)} סמ״ק`} של חלל סגור שהחורים לא הגיעו אליו${remaining < 100 ? " (כיסים זעירים בקצה השריג או הדופן)" : ""}. הוסיפו חורים או הגדילו את הקוטר.`
       );
     }
     return { mesh: out, holes, remainingTrappedMm3: remaining, warningsHe };

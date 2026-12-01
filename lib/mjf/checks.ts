@@ -638,7 +638,11 @@ export function checkPart(
       id: "trappedPowder",
       severity: "error",
       titleHe: "אבקה כלואה בחלל סגור",
-      detailHe: `יש ${realSealed.length} חללים סגורים בנפח כולל של ${mm(trappedVolume / 1000)} סמ״ק. האבקה שבתוכם לא תצא, והחלק ישקול כ-${mm(massGrams(trappedVolume, material.powderBulkDensityGCm3))} גרם יותר.`,
+      // A pocket of a few cubic millimetres must not read as "0.00 cm³, 0.00 g".
+      detailHe:
+        trappedVolume < 100
+          ? `יש ${realSealed.length === 1 ? "חלל סגור זעיר אחד" : `${realSealed.length} חללים סגורים זעירים`}, בנפח כולל של כ-${Math.max(1, Math.round(trappedVolume))} ממ״ק. האבקה שבתוכם לא תצא; המשקל שהיא מוסיפה זניח, אבל החלק אינו נקי.`
+          : `יש ${realSealed.length === 1 ? "חלל סגור אחד" : `${realSealed.length} חללים סגורים`} בנפח כולל של ${mm(trappedVolume / 1000)} סמ״ק. האבקה שבתוכם לא תצא, והחלק ישקול כ-${mm(massGrams(trappedVolume, material.powderBulkDensityGCm3))} גרם יותר.`,
       fix: "drain",
       overlay: null,
       focusMm: realSealed[0].centroid,

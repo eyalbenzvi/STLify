@@ -1582,7 +1582,7 @@ export function PrepModule() {
             {/* A very long file name must not push the bar wider than the screen. */}
             <Kpi labelHe="חלק" value={name.length > 48 ? `${name.slice(0, 30)}…${name.slice(-14)}` : name} />
             <Kpi labelHe="משקל" value={`${g1(weight)} ג׳`} testId="kpi-weight" />
-            {report.trappedPowderGrams > 0 && <Kpi labelHe="אבקה כלואה" value={`+${g1(report.trappedPowderGrams)} ג׳`} tone="error" testId="kpi-trapped" />}
+            {report.trappedPowderGrams > 0 && <Kpi labelHe="אבקה כלואה" value={report.trappedPowderGrams < 0.05 ? "פחות מ-0.1 ג׳" : `+${g1(report.trappedPowderGrams)} ג׳`} tone="error" testId="kpi-trapped" />}
             <Kpi labelHe="נפח" value={`${(report.mass.volumeMm3 / 1000).toFixed(1)} סמ״ק`} testId="kpi-volume" />
             {desktop && statusKpi}
           </>
