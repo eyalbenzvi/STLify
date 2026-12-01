@@ -147,6 +147,11 @@ export function NestPartsTable(props: NestPartsTableProps) {
   const [confirmBulk, setConfirmBulk] = useState(false);
   /** Narrow screens: "one quantity for every row" is folded until asked for. */
   const [bulkOpen, setBulkOpen] = useState(false);
+  /** Rows whose kit field is showing the "new kit" name box. */
+  const [namingKit, setNamingKit] = useState<string | null>(null);
+  const [kitDraft, setKitDraft] = useState("");
+  const [bulkKit, setBulkKit] = useState<string | null>(null);
+  const kitNames = [...new Set(pool.map((p) => p.kit?.trim()).filter((k): k is string => !!k))].sort((a, b) => a.localeCompare(b, "he"));
 
   if (pool.length === 0) {
     return (
@@ -164,7 +169,7 @@ export function NestPartsTable(props: NestPartsTableProps) {
   const guessed = pool.filter((p) => p.unitGuessed);
   let rows = pool
     .map((part, index) => ({ part, index }))
-    .filter((r) => !needle || r.part.name.toLowerCase().includes(needle) || r.part.orderRef.toLowerCase().includes(needle))
+    .filter((r) => !needle || r.part.name.toLowerCase().includes(needle) || r.part.orderRef.toLowerCase().includes(needle) || (r.part.kit ?? "").toLowerCase() === needle)
     .filter((r) => !problemsOnly || problemCount(r.part) > 0);
   if (sort === "order") rows = [...rows].sort((a, b) => a.part.orderRef.localeCompare(b.part.orderRef, "he") || a.index - b.index);
   else if (sort === "size") {
@@ -270,6 +275,45 @@ export function NestPartsTable(props: NestPartsTableProps) {
               {filtered ? `החל על ${rows.length} השורות המוצגות` : "החל על כל השורות"}
             </button>
           )}
+          {bulkKit === null ? (
+            <button
+              type="button"
+              data-testid="nest-bulk-kit"
+              disabled={locked || rows.length < 2}
+              title="חלקי ערכה מודפסים צמודים, באותה עוגה"
+              onClick={() => setBulkKit("")}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50 disabled:text-slate-300 max-lg:min-h-11 max-lg:flex-1"
+            >
+              קבץ לערכה
+            </button>
+          ) : (
+            <>
+              <input
+                className={`w-32 max-lg:min-w-0 max-lg:flex-1 ${fieldClass}`}
+                value={bulkKit}
+                maxLength={24}
+                placeholder="שם הערכה"
+                aria-label="שם הערכה לשורות המוצגות"
+                data-testid="nest-bulk-kit-name"
+                onChange={(e) => setBulkKit(e.target.value)}
+              />
+              <button
+                type="button"
+                data-testid="nest-bulk-kit-confirm"
+                disabled={!bulkKit.trim()}
+                onClick={() => {
+                  for (const r of rows) props.onUpdate(r.part.id, { kit: bulkKit.trim() });
+                  setBulkKit(null);
+                }}
+                className="rounded-md bg-violet-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-violet-700 disabled:bg-slate-300 max-lg:min-h-11"
+              >
+                קבץ {rows.length} שורות
+              </button>
+              <button type="button" onClick={() => setBulkKit(null)} className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50 max-lg:min-h-11">
+                ביטול
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -337,6 +381,22 @@ export function NestPartsTable(props: NestPartsTableProps) {
                           <PartName name={p.name} />
                           <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
                             <span dir="ltr" className="max-lg:w-full max-lg:text-right max-lg:text-sm" data-testid="nest-row-dims">{dims(d.sizeMm)} mm</span>
+                            {p.kit && (
+                              <button
+                                type="button"
+                                data-testid="nest-row-kit-chip"
+                                title="הצג רק את חלקי הערכה"
+                                onClick={() => setFilter(filter === p.kit ? "" : (p.kit as string))}
+                                className="rounded-full border border-violet-300 bg-violet-50 px-2 py-0.5 text-xs text-violet-800 max-lg:min-h-8"
+                              >
+                                ערכה: {p.kit}
+                              </button>
+                            )}
+                            {p.keepOrientation && (
+                              <span className="rounded-full border border-slate-300 bg-slate-50 px-2 py-0.5 text-xs text-slate-700" data-testid="nest-row-orientation-locked">
+                                🔒 נעול
+                              </span>
+                            )}
                             <select
                               aria-label={`יחידות הקובץ של ${p.name}`}
                               title="היחידות שבהן שורטט הקובץ"
@@ -474,6 +534,73 @@ export function NestPartsTable(props: NestPartsTableProps) {
                                 data-testid="nest-row-order"
                                 onChange={(e) => props.onUpdate(p.id, { orderRef: e.target.value })}
                               />
+                            </label>
+                            <label className="flex flex-col gap-1 max-lg:w-full">
+                              <span className="text-xs text-slate-500">ערכה (חלקי ערכה מודפסים צמודים, באותה עוגה)</span>
+                              <select
+                                className={`w-44 max-lg:w-full ${fieldClass}`}
+                                value={namingKit === p.id ? "__new" : (p.kit ?? "")}
+                                disabled={locked}
+                                data-testid="nest-row-kit"
+                                onChange={(e) => {
+                                  if (e.target.value === "__new") {
+                                    setNamingKit(p.id);
+                                    setKitDraft("");
+                                  } else {
+                                    setNamingKit(null);
+                                    props.onUpdate(p.id, { kit: e.target.value });
+                                  }
+                                }}
+                              >
+                                <option value="">ללא ערכה</option>
+                                {kitNames.map((k) => (
+                                  <option key={k} value={k}>{k}</option>
+                                ))}
+                                <option value="__new">ערכה חדשה…</option>
+                              </select>
+                            </label>
+                            {namingKit === p.id && (
+                              <label className="flex flex-col gap-1 max-lg:w-full">
+                                <span className="text-xs text-slate-500">שם הערכה</span>
+                                <span className="flex gap-2">
+                                  <input
+                                    className={`w-36 max-lg:min-w-0 max-lg:flex-1 ${fieldClass}`}
+                                    value={kitDraft}
+                                    maxLength={24}
+                                    data-testid="nest-kit-name"
+                                    onChange={(e) => setKitDraft(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" && kitDraft.trim()) {
+                                        props.onUpdate(p.id, { kit: kitDraft.trim() });
+                                        setNamingKit(null);
+                                      }
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={!kitDraft.trim()}
+                                    data-testid="nest-kit-name-confirm"
+                                    className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50 disabled:text-slate-300 max-lg:min-h-11"
+                                    onClick={() => {
+                                      props.onUpdate(p.id, { kit: kitDraft.trim() });
+                                      setNamingKit(null);
+                                    }}
+                                  >
+                                    צור
+                                  </button>
+                                </span>
+                              </label>
+                            )}
+                            <label className="flex items-center gap-2 pb-1.5 max-lg:min-h-11 max-lg:gap-3 max-lg:pb-0" title="החלק לא יסובב לזוויות ביניים, גם אם זה חוסך מקום.">
+                              <input
+                                type="checkbox"
+                                className="h-4 w-4 accent-blue-600 max-lg:h-5 max-lg:w-5 max-lg:flex-none"
+                                checked={p.keepOrientation === true}
+                                disabled={locked}
+                                data-testid="nest-row-lock-orientation"
+                                onChange={(e) => props.onUpdate(p.id, { keepOrientation: e.target.checked })}
+                              />
+                              נעל כיוון: יש פאה קוסמטית
                             </label>
                             <label className="flex items-center gap-2 pb-1.5 max-lg:min-h-11 max-lg:gap-3 max-lg:pb-0">
                               <input

@@ -23,6 +23,10 @@ export interface PoolPart {
   orientation: OrientationMode;
   sameOrientation: boolean;
   orderRef: string;
+  /** Name of the kit this row belongs to (F-08); empty or absent = none. */
+  kit?: string;
+  /** A cosmetic face: never turned to an off-axis orientation (F-10). */
+  keepOrientation?: boolean;
   check:
     | {
         errors: number;

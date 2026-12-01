@@ -99,3 +99,28 @@ export function ZonesOverlay({ shown, onToggle }: { shown: boolean; onToggle: (s
     </div>
   );
 }
+
+/** A dashed purple frame around every kit block (F-08). */
+export function KitsScene({ placements }: { placements: { partId: string; instance: number; boundsMm: { min: [number, number, number]; max: [number, number, number] } }[] }) {
+  const frames = useMemo(
+    () =>
+      placements.map((pl) => {
+        const size = [0, 1, 2].map((a) => pl.boundsMm.max[a] - pl.boundsMm.min[a] + 2);
+        const line = new THREE.LineSegments(
+          new THREE.EdgesGeometry(new THREE.BoxGeometry(size[0], size[1], size[2])),
+          new THREE.LineDashedMaterial({ color: "#7c3aed", dashSize: 6, gapSize: 4 })
+        );
+        line.computeLineDistances();
+        line.position.set((pl.boundsMm.min[0] + pl.boundsMm.max[0]) / 2, (pl.boundsMm.min[1] + pl.boundsMm.max[1]) / 2, (pl.boundsMm.min[2] + pl.boundsMm.max[2]) / 2);
+        return { key: `${pl.partId}#${pl.instance}`, line };
+      }),
+    [placements]
+  );
+  return (
+    <group>
+      {frames.map((f) => (
+        <primitive key={f.key} object={f.line} />
+      ))}
+    </group>
+  );
+}

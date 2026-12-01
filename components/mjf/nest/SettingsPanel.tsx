@@ -29,6 +29,8 @@ export interface NestPreflight {
   unconfirmed: PoolPart[];
   /** Parts small enough to get lost outside a cage. */
   tinyCount: number;
+  /** Kits of the run: name, member rows, copies. */
+  kits?: { name: string; rows: number; copies: number }[];
 }
 
 export interface SettingsPanelProps {
@@ -98,6 +100,13 @@ export function SettingsPanel(props: SettingsPanelProps) {
 
       {/* Pre-flight: what the run is about to assume. */}
       <div className="flex flex-col gap-2" data-testid="nest-preflight">
+        {(props.preflight.kits ?? []).length > 0 && (
+          <Notice tone="info" testId="nest-preflight-kits">
+            {props.preflight.kits!.length === 1 ? "ערכה אחת" : `${props.preflight.kits!.length} ערכות`}:{" "}
+            {props.preflight.kits!.map((k) => `${k.name} (${k.rows} חלקים, ${k.copies} עותקים)`).join(", ")}. כל ערכה מקוננת כגוש אחד ונשארת בעוגה אחת.
+            {props.preflight.kits!.some((k) => k.rows < 2) && " ערכה עם חלק אחד תקונן כחלק רגיל."}
+          </Notice>
+        )}
         {unchecked > 0 && (
           <Notice tone={pending > 0 ? "info" : "warn"} testId="nest-preflight-checks">
             {pending > 0

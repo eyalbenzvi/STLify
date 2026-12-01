@@ -7,7 +7,7 @@
  */
 
 import { getGeometryKernel } from "@/lib/geometry/kernel";
-import { nestWithCages } from "@/lib/nesting/cages";
+import { nestComposite } from "@/lib/nesting/kits";
 import {
   checkPlacement,
   editBuild,
@@ -101,9 +101,11 @@ export const nestHandlers: MjfJobHandlers<NestJobMap> = {
       checkpoint: ctx.checkpoint,
     };
     const options = input.maxBuilds ? { maxBuilds: input.maxBuilds } : {};
-    if (!input.settings.useCages) {
+    const hasKits = input.parts.some((p) => p.kitId && p.quantity > 0);
+    if (!input.settings.useCages && !hasKits) {
       return { ...(await nestBuilds(input.parts, input.machine, input.settings, hooks, options)), notesHe: [] };
     }
-    return nestWithCages(await getGeometryKernel(), input.parts, input.machine, input.settings, hooks, options);
+    const kernel = input.settings.useCages ? await getGeometryKernel() : null;
+    return nestComposite(kernel, input.parts, input.machine, input.settings, hooks, options);
   },
 };

@@ -36,6 +36,7 @@ import { WARNING_ONLY_SETTINGS, sanitizeNestSettings } from "@/lib/nesting/setti
 import { NEST_TEMPLATES_KEY } from "@/lib/parts/keys/nest";
 import { buildNestPackage } from "@/lib/nesting/exportBuild";
 import { minimalInterlockRemoval } from "@/lib/nesting/interlock";
+import { expandKits } from "@/lib/nesting/kits";
 import { buildId, buildReportHtml, partColor } from "@/lib/nesting/report";
 import { editKey } from "@/lib/nesting/editSession";
 import type { BuildResult, NestPart, NestResult, Placement } from "@/lib/nesting/types";
@@ -65,7 +66,7 @@ import { PartPreviewCard, PartPreviewSheet } from "./nest/PartPreview";
 import { BuildDetails, ResultPanel } from "./nest/ResultPanel";
 import { SettingsPanel } from "./nest/SettingsPanel";
 import { TemplatesBar, type NestTemplate } from "./nest/TemplatesBar";
-import { ZonesOverlay, ZonesScene } from "./nest/ZonesScene";
+import { KitsScene, ZonesOverlay, ZonesScene } from "./nest/ZonesScene";
 import {
   TARGETS,
   defaultJobName,
@@ -297,6 +298,7 @@ export function NestModule() {
   const update = (id: string, patch: Partial<PoolPart>): void => {
     setPool((list) => list.map((p) => (p.id === id ? { ...p, ...patch } : p)));
     const cosmetic = Object.keys(patch).every((k) => k === "orderRef" || k === "check" || k === "unitGuessed");
+    // (Kit membership and the cosmetic lock change what the engine may do.)
     if (!cosmetic) setResult(null);
   };
 
@@ -353,10 +355,25 @@ export function NestModule() {
             maxThicknessMm: typeof p.check === "object" ? p.check.maxSectionMm : undefined,
             volumeMm3: d.volumeMm3,
             orderRef: p.orderRef || undefined,
+            kitId: p.kit?.trim() || undefined,
+            keepOrientation: p.keepOrientation || undefined,
           };
         }),
     [pool]
   );
+  /** Kits as the run will see them: name, rows, copies. */
+  const kitGroups = useMemo(() => {
+    const out = new Map<string, { rows: number; copies: number }>();
+    for (const p of pool) {
+      const name = p.kit?.trim();
+      if (!name || p.quantity <= 0) continue;
+      const g = out.get(name) ?? { rows: 0, copies: 0 };
+      g.rows++;
+      g.copies += p.quantity;
+      out.set(name, g);
+    }
+    return [...out.entries()].map(([name, g]) => ({ name, ...g }));
+  }, [pool]);
   const start = useCallback(() => {
     if (handle.current) return;
     const parts = runParts();
@@ -431,7 +448,8 @@ export function NestModule() {
     ),
   });
   /** What the view draws: the draft while editing, the build otherwise. */
-  const viewPlacements: Placement[] | null = editor.active ? editor.placements : (build?.placements ?? null);
+  const shownBuild = useMemo(() => (build ? expandKits(build, result?.kits) : null), [build, result]);
+  const viewPlacements: Placement[] | null = editor.active ? editor.placements : (shownBuild?.placements ?? null);
   const editorSelected = editor.active ? editor.selected : null;
 
   const instances = useMemo<ViewerInstances[]>(() => {
@@ -446,8 +464,10 @@ export function NestModule() {
       groups.set(key, g);
     });
     const out: ViewerInstances[] = [];
+    // Isolating a kit shows its members.
+    const isolated = isolate ? new Set([isolate, ...(result?.kits?.find((k) => k.kitId === isolate)?.contents.map((c) => c.partId) ?? [])]) : null;
     for (const [key, { partId, state, list }] of groups) {
-      if (isolate && isolate !== partId) continue;
+      if (isolated && !isolated.has(partId)) continue;
       const part = pool.find((p) => p.id === partId);
       const composite = part ? null : result?.nestedParts?.find((p) => p.id === partId);
       if (!part && !composite) continue;
@@ -494,8 +514,8 @@ export function NestModule() {
         const b = result.builds[index];
         if (!b) return 0;
         let n = b.placements.filter((pl) => pl.partId === p.id).length;
-        for (const cage of result.cages ?? []) {
-          if (b.placements.some((pl) => pl.partId === cage.cageId)) n += cage.contents.find((c) => c.partId === p.id)?.count ?? 0;
+        for (const box of [...(result.cages ?? []).map((c) => ({ id: c.cageId, contents: c.contents })), ...(result.kits ?? []).map((k) => ({ id: k.kitId, contents: k.contents }))]) {
+          if (b.placements.some((pl) => pl.partId === box.id)) n += box.contents.find((c) => c.partId === p.id)?.count ?? 0;
         }
         return n;
       };
@@ -511,15 +531,18 @@ export function NestModule() {
   }, [result, pool]);
 
   // --- Export --------------------------------------------------------------
-  const nestParts = (): NestPart[] =>
-    result?.nestedParts ??
-    pool.map((p) => {
+  /** Every part an exported build can refer to: the rows, and the cage composites. */
+  const nestParts = (): NestPart[] => {
+    const rows: NestPart[] = pool.map((p) => {
       const d = derive(p);
       return {
         id: p.id, name: p.name, mesh: d.mesh, quantity: p.quantity, mandatory: p.mandatory, priority: p.priority,
-        orientation: p.orientation, volumeMm3: d.volumeMm3, orderRef: p.orderRef || undefined,
+        orientation: p.orientation, volumeMm3: d.volumeMm3, orderRef: p.orderRef || undefined, kitId: p.kit?.trim() || undefined,
       };
     });
+    const known = new Set(rows.map((p) => p.id));
+    return [...rows, ...(result?.nestedParts ?? []).filter((p) => !known.has(p.id))];
+  };
 
   // The parts exactly as the engine had them for the result on screen.
   const engineParts = useCallback((): NestPart[] => result?.nestedParts ?? runParts(), [result, runParts]);
@@ -674,7 +697,7 @@ export function NestModule() {
   const effectiveJob = jobName.trim() || defaultJobName(materialId);
   const reportFor = (index: number): string => {
     if (!result) return "";
-    return buildReportHtml(result.builds[index], {
+    return buildReportHtml(expandKits(result.builds[index], result.kits), {
       title: "דף עוגה",
       jobName: effectiveJob,
       parts: nestParts(),
@@ -700,7 +723,7 @@ export function NestModule() {
       const parts = nestParts();
       for (const index of indices) {
         const id = buildId(effectiveJob, index);
-        const blob = await buildNestPackage(result.builds[index], parts, {
+        const blob = await buildNestPackage(expandKits(result.builds[index], result.kits), parts, {
           title: id,
           filePrefix: id,
           ...carriers,
@@ -723,7 +746,7 @@ export function NestModule() {
     const sent = new Map<string, number>();
     for (const index of exported) {
       for (const pl of result.builds[index].placements) {
-        const cage = result.cages?.find((c) => c.cageId === pl.partId);
+        const cage = result.cages?.find((c) => c.cageId === pl.partId) ?? result.kits?.find((k) => k.kitId === pl.partId);
         if (cage) for (const c of cage.contents) sent.set(c.partId, (sent.get(c.partId) ?? 0) + c.count);
         else sent.set(pl.partId, (sent.get(pl.partId) ?? 0) + 1);
       }
@@ -942,7 +965,7 @@ export function NestModule() {
           setScope(value);
           setResult(null);
         }}
-        preflight={{ includedCount: included.length, unchecked, pending, blocking, unconfirmed, tinyCount: tiny.length }}
+        preflight={{ includedCount: included.length, unchecked, pending, blocking, unconfirmed, tinyCount: tiny.length, kits: kitGroups }}
         onExcludeBlocking={() => {
           setUndoPool(pool);
           const ids = new Set(blocking.map((p) => p.id));
@@ -1052,6 +1075,30 @@ export function NestModule() {
             contents={contents}
             colorOf={colorOf}
             nameOf={nameOf}
+            tagsOf={(partId) => {
+              const kit = result.kits?.find((k) => k.kitId === partId);
+              const cage = result.cages?.find((c) => c.cageId === partId);
+              const diagonal = build.placements.filter((pl) => pl.partId === partId && pl.diagonal).length;
+              return (
+                <>
+                  {kit && (
+                    <span className="flex-none rounded-full border border-violet-300 bg-violet-50 px-1.5 text-xs text-violet-800" data-testid="nest-contents-kit" title={kit.contents.map((c) => `${c.count}× ${nameOf(c.partId)}`).join(", ")}>
+                      ערכה · {kit.contents.reduce((n, c) => n + c.count, 0)} חלקים
+                    </span>
+                  )}
+                  {cage?.cageVolumeMm3 !== undefined && (
+                    <span className="flex-none text-xs text-slate-500" dir="ltr" data-testid="nest-contents-cage">
+                      {(cage.cageVolumeMm3 / 1000).toFixed(1)} סמ״ק
+                    </span>
+                  )}
+                  {diagonal > 0 && (
+                    <span className="flex-none rounded-full border border-amber-300 bg-amber-50 px-1.5 text-xs text-amber-800" data-testid="nest-contents-diagonal">
+                      באלכסון
+                    </span>
+                  )}
+                </>
+              );
+            }}
             partActions={{
               busy: listBusy,
               lockedOf: (partId) => build.placements.filter((pl) => pl.partId === partId && pl.locked).length,
@@ -1157,6 +1204,9 @@ export function NestModule() {
       overlay={hasZones || zonesPreview ? <ZonesOverlay shown={showZones} onToggle={setShowZones} /> : undefined}
     >
       {(hasZones || zonesPreview) && showZones && <ZonesScene settings={settings} />}
+      {!editor.active && build && (result?.kits?.length ?? 0) > 0 && (
+        <KitsScene placements={build.placements.filter((pl) => result?.kits?.some((k) => k.kitId === pl.partId))} />
+      )}
       {editor.active && editor.frame && isDesktop && step === "result" && (
         <EditScene
           frame={editor.frame}
