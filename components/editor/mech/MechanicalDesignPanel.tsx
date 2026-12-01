@@ -20,9 +20,10 @@ import { describeModifier, MODIFIER_NAMES_HE, type Modifier } from "@/lib/geomet
 import { useEditor } from "../store";
 import { useIsDesktop } from "./fields";
 import { HoleTool } from "./HoleTool";
+import { ShellTool } from "./ShellTool";
 import type { MechToolProps } from "./toolProps";
 
-type MechToolId = "hole";
+type MechToolId = "hole" | "shell";
 
 interface ToolEntry {
   id: MechToolId;
@@ -35,6 +36,7 @@ interface ToolEntry {
 
 const TOOLS: ToolEntry[] = [
   { id: "hole", labelHe: "חור", titleHe: "אשף חורים: עובר, שקע, קונוס, תותב חום", needsBody: true, component: HoleTool },
+  { id: "shell", labelHe: "קליפה", titleHe: "קליפה פתוחה: חלול עם פתח בפאה אחת", needsBody: true, component: ShellTool },
 ];
 
 /** Modifier kinds this panel lists as "design operations" of the layer. */

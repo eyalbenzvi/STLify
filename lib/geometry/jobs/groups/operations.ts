@@ -11,7 +11,7 @@ import { buildDocument } from "../../buildDocument";
 import { getGeometryKernel, type Solid } from "../../kernel";
 import type { MeshData } from "../../meshData";
 import { storeMesh } from "../../meshStore";
-import { applyModifiers } from "../../modifiers";
+import { shellSolid, type ShellOpening } from "../../operations/fillet";
 import { MechRefusal, type MechFix } from "../../operations/mechCommon";
 import { findModifierKind } from "../../registry/modifierKinds";
 import type { GeometryJobHandlers } from "../context";
@@ -27,6 +27,8 @@ export type MechCheckResult =
       volumeAfterMm3: number;
       trianglesAfter: number;
       warningsHe: string[];
+      /** What was measured on the result, for the "done" line. */
+      notesHe: string[];
     }
   | { ok: false; whatHe: string; whyHe: string; fixes: MechFix[]; code: string };
 
@@ -59,7 +61,16 @@ function refusalResult(err: unknown): MechCheckResult {
       : err instanceof Error
         ? err.message
         : String(err);
-  return { ok: false, whatHe: "הפעולה לא בוצעה.", whyHe: messageHe, fixes: [], code: "error" };
+  // "X was not made. Because…" -> what / why.
+  const split = messageHe.indexOf(". ");
+  const suggestions = (err as { suggestionsHe?: unknown })?.suggestionsHe;
+  return {
+    ok: false,
+    whatHe: split > 0 ? messageHe.slice(0, split + 1) : "הפעולה לא בוצעה.",
+    whyHe: split > 0 ? messageHe.slice(split + 2) : messageHe,
+    fixes: Array.isArray(suggestions) ? suggestions.map((labelHe) => ({ labelHe: String(labelHe) })) : [],
+    code: "error",
+  };
 }
 
 /** Apply one candidate modifier to a body. CONSUMES `solid`. */
@@ -67,25 +78,21 @@ export async function checkMechCandidate(solid: Solid, candidate: MechCandidate)
   const kernel = await getGeometryKernel();
   const volumeBefore = solid.volumeMm3();
   const warningsHe: string[] = [];
+  const notesHe: string[] = [];
   let result: Solid;
   try {
     if (candidate.kind === "shell") {
-      // The built-in shell: applied through the stack, as the build does.
-      const applied = applyModifiers(kernel, solid, [{ ...candidate, id: "check", enabled: true } as never]);
-      if (applied.errorsHe.length > 0) {
-        applied.solid.dispose();
-        const text = applied.errorsHe[0].replace(/^[^:]*: /, "");
-        const split = text.indexOf(". ");
-        return {
-          ok: false,
-          whatHe: split > 0 ? text.slice(0, split + 1) : "הקליפה לא נוצרה.",
-          whyHe: split > 0 ? text.slice(split + 2) : text,
-          fixes: [],
-          code: "shell/refused",
-        };
-      }
-      warningsHe.push(...applied.warningsHe);
-      result = applied.solid;
+      // The built-in shell modifier, with what it measured on the result.
+      const outcome = shellSolid(kernel, solid, {
+        wallThicknessMm: Number(candidate.wallThicknessMm),
+        opening: String(candidate.opening) as ShellOpening,
+      });
+      warningsHe.push(...outcome.warningsHe);
+      notesHe.push(
+        `דופן נמדדת: ${outcome.minWallMm.toFixed(1)}–${outcome.maxWallMm.toFixed(1)} מ״מ.`,
+        outcome.sealedVoids === 0 ? "אין חלל סגור." : "נשאר חלל סגור."
+      );
+      result = outcome.solid;
     } else {
       const definition = findModifierKind(candidate.kind);
       if (!definition) {
@@ -109,6 +116,7 @@ export async function checkMechCandidate(solid: Solid, candidate: MechCandidate)
     volumeAfterMm3: result.volumeMm3(),
     trianglesAfter: result.numTriangles(),
     warningsHe,
+    notesHe,
   };
   result.dispose();
   return out;
