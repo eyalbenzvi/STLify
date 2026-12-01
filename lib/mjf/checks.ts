@@ -13,21 +13,36 @@
 
 import { MeshBvh } from "@/lib/geometry/bvh";
 import type { MeshData } from "@/lib/geometry/meshData";
-import { splitComponents } from "@/lib/geometry/repair/cleanup";
 import { findSelfIntersections } from "@/lib/geometry/repair/selfIntersection";
 import { analyzeTopology } from "@/lib/geometry/repair/topology";
 import { findTrappedCavities, type Cavity } from "@/lib/voxel/cavities";
 import { interiorDepthMm } from "@/lib/voxel/distance";
 import { chooseVoxelSize, type VoxelGrid } from "@/lib/voxel/grid";
-import { voxelizeMesh } from "@/lib/voxel/voxelize";
+import { fillGridFromMesh, voxelizeMesh } from "@/lib/voxel/voxelize";
+import { analyzeBodies, bodiesWithVoids, type BodyPair } from "./bodies";
 import { checkChamberFit, type ChamberFit } from "./chamberFit";
+import { buildAdjacency, findCircularRims, findSmallDetails, planarRegions, type CircularRim } from "./features";
 import { massGrams, massProperties, type MassProperties } from "./massProperties";
+import { analyzeMeshQuality } from "./meshQuality";
 import type { MjfDesignRules, MjfMachineProfile, MjfMaterialProfile } from "./profiles";
 import { measureWallThickness } from "./wallThickness";
 
 export type Severity = "error" | "warn" | "info";
 
-export type FixId = "repair" | "hollow" | "lattice" | "drain" | "split" | "thicken" | "rotateToFit" | "separate" | "widenGap";
+export type FixId =
+  | "repair"
+  | "hollow"
+  | "lattice"
+  | "drain"
+  | "split"
+  | "thicken"
+  | "rotateToFit"
+  | "separate"
+  | "widenGap"
+  | "cleanMesh"
+  | "enlargeHoles"
+  | "reorient"
+  | "unionBodies";
 
 export type CheckId =
   | "meshOpen"
@@ -40,7 +55,31 @@ export type CheckId =
   | "multiBody"
   | "bodyClearance"
   | "warp"
-  | "narrowGap";
+  | "narrowGap"
+  // F-31 mesh quality
+  | "degenerate-tris"
+  | "short-edges"
+  | "sliver-faces"
+  // F-32 design rules
+  | "small-emboss"
+  | "small-hole"
+  | "deep-blind-hole"
+  | "thin-pin"
+  | "shallow-face"
+  | "tiny-part"
+  // F-33 bodies
+  | "bodies-overlap";
+
+/** A round hole a fix can act on. */
+export interface HoleRef {
+  center: [number, number, number];
+  /** Unit axis from the mouth into the hole. */
+  axisIn: [number, number, number];
+  /** Largest pin that passes, mm. */
+  diameterMm: number;
+  depthMm: number;
+  blind: boolean;
+}
 
 export interface Finding {
   id: CheckId;
@@ -49,7 +88,15 @@ export interface Finding {
   detailHe: string;
   fix: FixId | null;
   /** Which per-triangle overlay shows this finding in the viewer. */
-  overlay: "thin" | "thick" | "gap" | null;
+  overlay: "thin" | "thick" | "gap" | "mark" | null;
+  /** Triangles to paint when `overlay` is "mark". */
+  markTriangles?: Uint32Array;
+  /** Places the finding occurs, for stepping the camera through them, mm. */
+  instances?: { x: number; y: number; z: number }[];
+  /** Label of the fix button, when the generic one for `fix` does not fit. */
+  fixLabelHe?: string;
+  /** Holes the fix acts on (enlargeHoles). */
+  holes?: HoleRef[];
   /** A point to aim the camera at, mm. */
   focusMm?: { x: number; y: number; z: number };
   /** Wall or gap size the fix should reach, mm (thicken, widenGap). */
@@ -106,7 +153,26 @@ export interface CheckOptions {
    * chamber but not the usable one would be accepted here and refused there.
    */
   margins?: { sideMm: number; bottomMm: number; topMm: number };
+  /**
+   * Exact overlap volume of two bodies, mm³ (a kernel boolean). Without it
+   * the overlap is counted on voxels. Null = could not be computed.
+   */
+  exactOverlap?: (a: MeshData, b: MeshData) => number | null;
 }
+
+/** Row-major rotation that turns a part-frame direction to +Z. */
+const UP_ROTATIONS: { up: [number, number, number]; labelHe: string; m: number[] }[] = [
+  { up: [0, 0, 1], labelHe: "כפי שהוא", m: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  { up: [0, 0, -1], labelHe: "הפוך (−Z למעלה)", m: [1, 0, 0, 0, -1, 0, 0, 0, -1] },
+  { up: [1, 0, 0], labelHe: "+X למעלה", m: [0, 0, -1, 0, 1, 0, 1, 0, 0] },
+  { up: [-1, 0, 0], labelHe: "−X למעלה", m: [0, 0, 1, 0, 1, 0, -1, 0, 0] },
+  { up: [0, 1, 0], labelHe: "+Y למעלה", m: [1, 0, 0, 0, 0, -1, 0, 1, 0] },
+  { up: [0, -1, 0], labelHe: "−Y למעלה", m: [1, 0, 0, 0, 0, 1, 0, -1, 0] },
+];
+
+const vec = (c: [number, number, number]): { x: number; y: number; z: number } => ({ x: c[0], y: c[1], z: c[2] });
+const holeRef = (r: CircularRim): HoleRef => ({ center: r.center, axisIn: r.axisIn, diameterMm: r.radiusMm * 2, depthMm: r.depthMm, blind: r.blind });
+const unique = (lists: number[][]): Uint32Array => new Uint32Array([...new Set(lists.flat())]);
 
 /**
  * Width of the gap each face looks out onto: a ray leaves the face along its
@@ -193,21 +259,6 @@ function sectionThicknessPerTriangle(mesh: MeshData, grid: VoxelGrid, depth: Flo
   return out;
 }
 
-/** Closest approach between two separate bodies, mm (sampled on vertices). */
-function bodyGapMm(a: MeshData, b: MeshData, stopBelow: number): number {
-  const bvh = new MeshBvh(b);
-  const stride = Math.max(1, Math.floor(a.positions.length / 3 / 3000));
-  let best = Infinity;
-  for (let i = 0; i < a.positions.length / 3; i += stride) {
-    const hit = bvh.closestPoint({ x: a.positions[i * 3], y: a.positions[i * 3 + 1], z: a.positions[i * 3 + 2] });
-    if (hit && hit.distanceSq < best * best) {
-      best = Math.sqrt(hit.distanceSq);
-      if (best < stopBelow) break;
-    }
-  }
-  return best;
-}
-
 export function checkPart(
   mesh: MeshData,
   machine: MjfMachineProfile,
@@ -261,6 +312,57 @@ export function checkPart(
         overlay: null,
       });
     }
+  }
+
+  // --- Mesh quality (F-31) -------------------------------------------------
+  const quality = analyzeMeshQuality(mesh, rules.shortEdgeMm, rules.sliverAspectRatio);
+  const triCentre = (t: number): { x: number; y: number; z: number } => {
+    const a = mesh.indices[t * 3] * 3, b = mesh.indices[t * 3 + 1] * 3, c = mesh.indices[t * 3 + 2] * 3;
+    const q = mesh.positions;
+    return { x: (q[a] + q[b] + q[c]) / 3, y: (q[a + 1] + q[b + 1] + q[c + 1]) / 3, z: (q[a + 2] + q[b + 2] + q[c + 2]) / 3 };
+  };
+  const cleanHint = "הניקוי מאחד קודקודים סמוכים והופך את האלכסון של משולשים שטוחים. אם הוא פוגע במעטפת או משנה את הנפח, החלק נשאר כפי שהיה.";
+  if (quality.degenerate.length > 0) {
+    findings.push({
+      id: "degenerate-tris",
+      severity: "warn",
+      titleHe: "משולשים מנוונים",
+      detailHe: `${quality.degenerate.length.toLocaleString("en-US")} משולשים בלי שטח. הם לא נראים, אבל מבלבלים את תוכנת המכונה.`,
+      fix: "cleanMesh",
+      fixLabelHe: "הסר אותם",
+      fixHintHe: cleanHint,
+      overlay: "mark",
+      markTriangles: new Uint32Array(quality.degenerate),
+      instances: quality.degenerate.slice(0, 20).map(triCentre),
+    });
+  }
+  if (quality.shortEdgeCount > 0) {
+    findings.push({
+      id: "short-edges",
+      severity: "info",
+      titleHe: "קצוות קצרים מאוד",
+      detailHe: `${quality.shortEdgeCount.toLocaleString("en-US")} קצוות קצרים מ-${rules.shortEdgeMm} מ״מ (הקצר ביותר ${quality.shortestEdgeMm.toExponential(1)} מ״מ).`,
+      fix: "cleanMesh",
+      fixLabelHe: "אחד קודקודים סמוכים",
+      fixHintHe: cleanHint,
+      overlay: "mark",
+      markTriangles: new Uint32Array(quality.shortEdgeTriangles),
+      instances: quality.shortEdgeTriangles.slice(0, 20).map(triCentre),
+    });
+  }
+  if (quality.slivers.length > 0) {
+    findings.push({
+      id: "sliver-faces",
+      severity: "info",
+      titleHe: "פאות דקיקות",
+      detailHe: `${quality.slivers.length.toLocaleString("en-US")} משולשים ביחס רוחב-אורך מעל 1:${rules.sliverAspectRatio}.`,
+      fix: "cleanMesh",
+      fixLabelHe: "נקה פאות דקיקות",
+      fixHintHe: cleanHint,
+      overlay: "mark",
+      markTriangles: new Uint32Array(quality.slivers),
+      instances: quality.slivers.slice(0, 20).map(triCentre),
+    });
   }
 
   // --- Chamber fit ---------------------------------------------------------
@@ -329,10 +431,159 @@ export function checkPart(
     });
   }
 
+  // --- Design rules on recognised features (F-32) --------------------------
+  progress(0.32, "מזהה חורים, פינים ופרטים קטנים");
+  const longestSide = Math.max(mass.sizeMm.x, mass.sizeMm.y, mass.sizeMm.z);
+  if (triangleCount > 0 && triangleCount <= 1_500_000) {
+    const adj = buildAdjacency(mesh);
+    const rims = findCircularRims(mesh, adj, bvh);
+    const holes = rims.filter((r) => r.kind === "hole");
+    // Judged on the fitted (nominal) diameter with a 1% allowance, so a
+    // faceted hole drawn at exactly the limit is not flagged.
+    const small = holes.filter((r) => r.radiusMm * 2 < rules.minHoleDiameterMm * 0.99);
+    if (small.length > 0) {
+      const dMin = Math.min(...small.map((r) => r.radiusMm * 2));
+      const closed = small.filter((r) => r.radiusMm * 2 < rules.minHoleClosedMm * 0.99).length;
+      findings.push({
+        id: "small-hole",
+        severity: "warn",
+        titleHe: "חור קטן מדי",
+        detailHe:
+          `${small.length === 1 ? "חור אחד" : `${small.length} חורים`} בקוטר ${mm(dMin)} מ״מ${small.length > 1 ? " ומעלה" : ""}. מתחת ל-${rules.minHoleDiameterMm} מ״מ החור עלול להיסתם; מתחת ל-${rules.minHoleClosedMm} מ״מ הוא ייסתם.` +
+          (closed > 0 && small.length > 1 ? ` ${closed === 1 ? "אחד מהם" : `${closed} מהם`} מתחת ל-${rules.minHoleClosedMm} מ״מ.` : ""),
+        fix: "enlargeHoles",
+        fixTargetMm: rules.minHoleDiameterMm,
+        fixLabelHe: `הגדל ל-${rules.minHoleDiameterMm} מ״מ`,
+        fixHintHe: `ההגדלה קודחת כל חור קטן לקוטר ${rules.minHoleDiameterMm} מ״מ לאורך הציר שלו. אם הדופן שסביב החור יורדת מתחת למינימום, החלק נשאר כפי שהיה.`,
+        overlay: "mark",
+        markTriangles: unique(small.map((r) => r.wallTriangles)),
+        instances: small.map((r) => vec(r.center)),
+        holes: small.map(holeRef),
+        focusMm: vec(small[0].center),
+      });
+    }
+    const deep = holes.filter((r) => r.blind && r.depthMm > rules.blindHoleDepthRatio * r.radiusMm * 2 * 1.01);
+    if (deep.length > 0) {
+      const worst = deep.reduce((a, b) => (a.depthMm / a.radiusMm > b.depthMm / b.radiusMm ? a : b));
+      const d = worst.radiusMm * 2;
+      findings.push({
+        id: "deep-blind-hole",
+        severity: "warn",
+        titleHe: "חור עיוור עמוק",
+        detailHe: `${deep.length > 1 ? `${deep.length} חורים עיוורים עמוקים. העמוק ביותר: ` : ""}חור Ø${mm(d)} בעומק ${mm(worst.depthMm)} מ״מ (פי ${(worst.depthMm / d).toFixed(1)} מהקוטר). קשה לנקות ממנו אבקה.`,
+        fix: null,
+        fixHintHe: `הפתרון: להפוך את החור לעובר, להרחיב אותו, או לקצר אותו לעומק של עד ${mm(rules.blindHoleDepthRatio * d)} מ״מ (פי ${rules.blindHoleDepthRatio} מהקוטר) בתוכנת התכן. אם החור חייב להישאר, ציינו זאת לניקוי ידני.`,
+        overlay: "mark",
+        markTriangles: unique(deep.map((r) => r.wallTriangles)),
+        instances: deep.map((r) => vec(r.center)),
+        focusMm: vec(worst.center),
+      });
+    }
+    // A pin is a round boss at least as long as it is wide.
+    const pins = rims.filter((r) => r.kind === "boss" && r.depthMm >= r.radiusMm * 2 * 0.99);
+    const thin = pins.filter((r) => {
+      const d = r.radiusMm * 2;
+      return d < rules.minPinDiameterMm * 0.99 || (d < rules.minLongPinDiameterMm * 0.99 && r.depthMm > rules.longPinLengthMm);
+    });
+    if (thin.length > 0) {
+      const worst = thin.reduce((a, b) => (a.radiusMm < b.radiusMm ? a : b));
+      const d = worst.radiusMm * 2;
+      const long = worst.depthMm > rules.longPinLengthMm;
+      const need = long ? rules.minLongPinDiameterMm : rules.minPinDiameterMm;
+      findings.push({
+        id: "thin-pin",
+        severity: "warn",
+        titleHe: "פין דק",
+        detailHe: `${thin.length > 1 ? `${thin.length} פינים דקים. הדק ביותר: ` : ""}פין Ø${mm(d)} באורך ${mm(worst.depthMm)} מ״מ. ${long ? `מתחת ל-${rules.minLongPinDiameterMm} מ״מ באורך כזה הוא נשבר בניקוי.` : `מתחת ל-${rules.minPinDiameterMm} מ״מ הוא שביר מאוד.`}`,
+        fix: null,
+        fixHintHe: `הפתרון: לעבות את הפין ל-${need} מ״מ לפחות בתוכנת התכן${long ? `, או לקצר אותו מתחת ל-${rules.longPinLengthMm} מ״מ` : ""}. רדיוס בבסיס הפין מפחית את הסיכון לשבר.`,
+        overlay: "mark",
+        markTriangles: unique(thin.map((r) => r.wallTriangles)),
+        instances: thin.map((r) => vec(r.center)),
+        focusMm: vec(worst.center),
+      });
+    }
+    const details = triangleCount <= 400_000 ? findSmallDetails(mesh, adj, planarRegions(mesh, adj), rules.minEmbossMm) : [];
+    if (details.length > 0) {
+      const lowest = Math.min(...details.map((d) => d.heightMm));
+      findings.push({
+        id: "small-emboss",
+        severity: "warn",
+        titleHe: "פרט מובלט או מוטבע קטן מדי",
+        detailHe: `${details.length === 1 ? "פרט אחד" : `${details.length} פרטים`} בגובה ${mm(lowest)} מ״מ${details.length > 1 ? " ומעלה" : ""}; מתחת ל-${rules.minEmbossMm} מ״מ הם נמחקים בניקוי.`,
+        fix: null,
+        fixHintHe: `הפתרון: להגדיל את גובה ההבלטה או עומק ההטבעה ל-${rules.minEmbossMm} מ״מ לפחות בתוכנת התכן. תווית חדשה אפשר להוסיף כאן, בשלב השיפור.`,
+        overlay: "mark",
+        markTriangles: unique(details.map((d) => d.triangles)),
+        instances: details.slice(0, 20).map((d) => vec(d.center)),
+        focusMm: vec(details[0].center),
+      });
+    }
+
+    // Faces a few degrees off the bed print as visible layer steps.
+    const cosFlat = Math.cos((2 * Math.PI) / 180);
+    const cosShallow = Math.cos((rules.shallowFaceAngleDeg * Math.PI) / 180);
+    const shallowArea = new Float64Array(UP_ROTATIONS.length);
+    const shallowNow: number[] = [];
+    let steepest = 90;
+    for (let t = 0; t < triangleCount; t++) {
+      if (adj.areas[t] <= 0) continue;
+      for (let d = 0; d < UP_ROTATIONS.length; d += 2) {
+        const up = UP_ROTATIONS[d].up;
+        const dot = Math.abs(adj.normals[t * 3] * up[0] + adj.normals[t * 3 + 1] * up[1] + adj.normals[t * 3 + 2] * up[2]);
+        if (dot < cosShallow || dot >= cosFlat) continue;
+        shallowArea[d] += adj.areas[t];
+        shallowArea[d + 1] += adj.areas[t];
+        if (d === 0) {
+          shallowNow.push(t);
+          steepest = Math.min(steepest, (Math.acos(Math.min(1, dot)) * 180) / Math.PI);
+        }
+      }
+    }
+    if (shallowArea[0] > Math.max(25, mass.surfaceAreaMm2 * 0.02)) {
+      let bestDir = 0;
+      for (let d = 1; d < UP_ROTATIONS.length; d++) if (shallowArea[d] < shallowArea[bestDir] - 1e-9) bestDir = d;
+      const helps = bestDir !== 0 && shallowArea[bestDir] < shallowArea[0] * 0.5;
+      findings.push({
+        id: "shallow-face",
+        severity: helps ? "warn" : "info",
+        titleHe: "פאה כמעט שטוחה",
+        detailHe: `כ-${mm(shallowArea[0])} ממ״ר של פאות בזווית ${steepest.toFixed(0)}° ומעלה מהמצע (מתחת ל-${rules.shallowFaceAngleDeg}°): ייראו מדרגות שכבה.`,
+        fix: helps ? "reorient" : null,
+        fixRotation: helps ? UP_ROTATIONS[bestDir].m : undefined,
+        fixLabelHe: helps ? `סובב: ${UP_ROTATIONS[bestDir].labelHe}` : undefined,
+        fixHintHe: helps
+          ? `הפתרון: לסובב את החלק כך ש-${UP_ROTATIONS[bestDir].labelHe}. בכיוון הזה נשארים ${mm(shallowArea[bestDir])} ממ״ר של פאות כאלה במקום ${mm(shallowArea[0])}.`
+          : "אין כיוון ישר שמבטל את המדרגות בחלק הזה (משטח מעוגל). אם המשטח קוסמטי, הטו את החלק ב-20° ומעלה בקינון, או תכננו ליטוש.",
+        overlay: "mark",
+        markTriangles: new Uint32Array(shallowNow),
+      });
+    }
+  }
+  if (longestSide > 0 && longestSide < rules.tinyPartMm) {
+    findings.push({
+      id: "tiny-part",
+      severity: "warn",
+      titleHe: "חלק זעיר",
+      detailHe: `הממד הגדול ביותר של החלק הוא ${mm(longestSide)} מ״מ, מתחת ל-${rules.tinyPartMm} מ״מ. חלק כזה הולך לאיבוד בפירוק העוגה ובניקוי בחול.`,
+      fix: null,
+      fixHintHe: "הפתרון: להדפיס אותו בתוך כלוב (בהגדרות הקינון), או לחבר כמה עותקים בגשר דק שנשבר אחרי הניקוי. בדקו גם את יחידות הקובץ: ייתכן שהחלק שורטט באינצ׳ים או בסנטימטרים.",
+      overlay: null,
+    });
+  }
+
   // --- Volumetric checks ---------------------------------------------------
   progress(0.4, "ממיר לווקסלים");
   const voxelMm = chooseVoxelSize(mass.sizeMm, options.maxVoxels ?? 2_500_000, 0.25);
   const { grid, oddColumns } = voxelizeMesh(mesh, voxelMm, { padVoxels: 2 });
+  // Column parity reads the region shared by two overlapping bodies as
+  // EMPTY (inside both = outside). Filling body by body gives their union,
+  // so an overlap is not reported as a sealed pocket of powder.
+  const voxelBodies = bodiesWithVoids(mesh);
+  if (voxelBodies.length > 1 && voxelBodies.length <= 64) {
+    grid.data.fill(0);
+    for (const body of voxelBodies) fillGridFromMesh(grid, body);
+  }
   const columnCount = grid.nx * grid.ny;
   if (oddColumns > columnCount * 0.002 && topology.boundaryEdgeCount === 0 && selfIntersections === 0) {
     findings.push({
@@ -412,29 +663,69 @@ export function checkPart(
     }
   }
 
-  // --- Bodies --------------------------------------------------------------
+  // --- Bodies (F-33) -------------------------------------------------------
   progress(0.85, "בודק גופים נפרדים");
-  const components = splitComponents(mesh);
-  // Inward-wound shells are cavity walls, not separate bodies.
-  const bodies = components.filter((c) => c.volumeMm3 > 1e-6);
+  const bodyReport = analyzeBodies(mesh, { nearMm: rules.minBodyClearanceMm, exactOverlap: options.exactOverlap });
+  const bodies = bodyReport.bodies;
   if (bodies.length > 1) {
-    let closest = Infinity;
-    for (let i = 0; i < Math.min(bodies.length, 6) && closest > 0; i++) {
-      for (let j = i + 1; j < Math.min(bodies.length, 6); j++) {
-        closest = Math.min(closest, bodyGapMm(bodies[i].mesh, bodies[j].mesh, 0.01));
+    const overlapping = bodyReport.pairs.filter((q) => q.overlapMm3 > 0);
+    const close = bodyReport.pairs.filter((q) => q.overlapMm3 === 0 && q.gapMm < rules.minBodyClearanceMm);
+    // Faces of either body that lie at the interface of a pair.
+    const markPairs = (pairs: BodyPair[], reachMm: number): Uint32Array | undefined => {
+      if (triangleCount > 300_000) return undefined;
+      const marked: number[] = [];
+      const trees = new Map<number, MeshBvh>();
+      const tree = (i: number): MeshBvh => trees.get(i) ?? (trees.set(i, new MeshBvh(bodies[i].mesh)), trees.get(i) as MeshBvh);
+      for (let t = 0; t < triangleCount; t++) {
+        const c = triCentre(t);
+        for (const q of pairs) {
+          const da = tree(q.a).closestPoint(c), db = tree(q.b).closestPoint(c);
+          if (da && db && Math.max(da.distanceSq, db.distanceSq) <= reachMm * reachMm) {
+            marked.push(t);
+            break;
+          }
+        }
       }
+      return new Uint32Array(marked);
+    };
+    if (overlapping.length > 0) {
+      const worst = overlapping.reduce((a, b) => (a.overlapMm3 > b.overlapMm3 ? a : b));
+      const total = overlapping.reduce((sum, q) => sum + q.overlapMm3, 0);
+      const marks = markPairs(overlapping, Math.max(rules.minBodyClearanceMm, Math.cbrt(worst.overlapMm3)));
+      findings.push({
+        id: "bodies-overlap",
+        severity: "warn",
+        titleHe: "גופים חופפים",
+        detailHe:
+          `גוף ${worst.a + 1} וגוף ${worst.b + 1} חופפים ב-${(worst.overlapMm3 / 1000).toFixed(2)} סמ״ק.` +
+          (overlapping.length > 1 ? ` בסך הכול ${overlapping.length} זוגות חופפים, ${(total / 1000).toFixed(2)} סמ״ק.` : "") +
+          " תוכנת ההדפסה עלולה לספור את האזור המשותף פעמיים, והמשקל כאן מוטה כלפי מעלה.",
+        fix: "unionBodies",
+        fixLabelHe: "אחד את הגופים",
+        fixHintHe: "האיחוד ממזג את הגופים החופפים לגוף אחד ומסיר את הנפח הכפול. הצורה החיצונית אינה משתנה.",
+        overlay: marks ? "mark" : null,
+        markTriangles: marks,
+        instances: overlapping.map((q) => q.at),
+        focusMm: worst.at,
+      });
     }
-    if (closest < rules.minBodyClearanceMm) {
+    if (close.length > 0) {
+      const worst = close.reduce((a, b) => (a.gapMm < b.gapMm ? a : b));
+      const marks = markPairs(close, rules.minBodyClearanceMm);
       findings.push({
         id: "bodyClearance",
         severity: "warn",
         titleHe: "גופים קרובים מדי זה לזה",
-        detailHe: `הקובץ מכיל ${bodies.length} גופים, והמרווח הקטן ביניהם ${mm(closest)} מ״מ. מתחת ל-${rules.minBodyClearanceMm} מ״מ הגופים עלולים להתאחות בהדפסה.`,
+        detailHe: `הקובץ מכיל ${bodies.length} גופים. המרחק הקטן ביותר בין גוף ${worst.a + 1} לגוף ${worst.b + 1}: ${mm(worst.gapMm)} מ״מ (מינימום ${rules.minBodyClearanceMm}). מתחת לזה הגופים מתאחים בהדפסה.`,
         fix: "separate",
-        fixHintHe: "הפתרון: להפריד את הגופים לחלקים נפרדים. הקינון ימקם כל אחד מהם במרווח התקין.",
-        overlay: null,
+        fixHintHe: `הפתרון: להפריד את הגופים לחלקים נפרדים; הקינון ימקם כל אחד במרווח התקין. אם אלה חלקים נעים שמודפסים מורכבים, יש להגדיל את המרווח ל-${rules.minBodyClearanceMm} מ״מ בתוכנת התכן.`,
+        overlay: marks ? "mark" : null,
+        markTriangles: marks,
+        instances: close.map((q) => q.at),
+        focusMm: worst.at,
       });
-    } else {
+    }
+    if (overlapping.length === 0 && close.length === 0) {
       findings.push({
         id: "multiBody",
         severity: "info",

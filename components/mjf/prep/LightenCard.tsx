@@ -5,6 +5,7 @@
  * forecast before the wait and a solver for a target weight.
  */
 
+import { HONEYCOMB_DEFAULTS, type LatticeKind } from "@/lib/mjf/lighten";
 import { DEFAULT_DESIGN_RULES } from "@/lib/mjf/profiles";
 import { NumberInput, PrimaryButton, SecondaryButton } from "../ModuleShell";
 import { g1 } from "./shared";
@@ -23,6 +24,11 @@ export interface LightenCardProps {
   /** Lattice wall thickness, mm. */
   latticeWallMm: number;
   onLatticeWallMmChange: (value: number) => void;
+  latticeKind: LatticeKind;
+  onLatticeKindChange: (kind: LatticeKind) => void;
+  /** Honeycomb: the axis the cells run along. */
+  latticeAxis: "x" | "y" | "z";
+  onLatticeAxisChange: (axis: "x" | "y" | "z") => void;
   /** Rough weight after the operation, grams; null before the first check. */
   forecast: number | null;
   /** Weight now, grams. */
@@ -39,6 +45,8 @@ export interface LightenCardProps {
 export function LightenCard(props: LightenCardProps) {
   const { mode, onModeChange, shellMm, onShellMmChange, cellMm, onCellMmChange, latticeWallMm, onLatticeWallMmChange } = props;
   const { forecast, weight, busy, hasMesh, onLighten, targetGrams, onTargetGramsChange, onSolveTarget } = props;
+  const { latticeKind, onLatticeKindChange, latticeAxis, onLatticeAxisChange } = props;
+  const honeycomb = latticeKind === "honeycomb";
   const lightenLabel = mode === "lattice" ? "בנה שריג פנימי" : "רוקן את החלק";
   return (
     <section className="rounded-lg border border-slate-200 p-3">
@@ -61,14 +69,42 @@ export function LightenCard(props: LightenCardProps) {
       <p className="mb-3 text-xs leading-relaxed text-slate-500">
         {mode === "hollow"
           ? "מרוקן את פנים החלק ומשאיר דופן חיצונית. חוסך הכי הרבה חומר, ומחליש את החלק."
-          : "ממלא את הפנים במבנה גירואיד. חוסך פחות, והחלק נשאר קשיח יותר מחלק מרוקן."}
+          : honeycomb
+            ? "תאים משושים לאורך ציר אחד. קשיח מאוד בכיוון התאים, חלש יותר לרוחב."
+            : "ממלא את הפנים במבנה גירואיד. חוסך פחות, והחלק נשאר קשיח יותר מחלק מרוקן."}
       </p>
       <div className="grid grid-cols-2 gap-3">
         <NumberInput labelHe="עובי דופן חיצונית" unitHe="מ״מ" value={shellMm} min={0.8} max={20} step={0.5} onChange={onShellMmChange} testId="prep-shell" />
         {mode === "lattice" && (
           <>
-            <NumberInput labelHe="גודל תא" unitHe="מ״מ" value={cellMm} min={4} max={40} onChange={onCellMmChange} />
-            <NumberInput labelHe="עובי דופן השריג (מינימלי)" unitHe="מ״מ" value={latticeWallMm} min={0.5} max={5} step={0.1} onChange={onLatticeWallMmChange} />
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="text-slate-600">סוג השריג</span>
+              <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm max-lg:min-h-11" value={latticeKind} data-testid="prep-lattice-type" onChange={(e) => onLatticeKindChange(e.target.value as LatticeKind)}>
+                <option value="honeycomb">כוורת</option>
+                <option value="gyroid">גירואיד</option>
+              </select>
+            </label>
+            <NumberInput labelHe="גודל תא" unitHe="מ״מ" value={cellMm} min={honeycomb ? 6 : 4} max={40} onChange={onCellMmChange} testId="prep-lattice-cell" />
+            <NumberInput
+              labelHe={honeycomb ? "עובי דופן התא" : "עובי דופן השריג (מינימלי)"}
+              unitHe="מ״מ"
+              value={latticeWallMm}
+              min={honeycomb ? HONEYCOMB_DEFAULTS.minWallMm : 0.5}
+              max={5}
+              step={0.1}
+              onChange={onLatticeWallMmChange}
+              testId="prep-lattice-wall"
+            />
+            {honeycomb && (
+              <label className="flex flex-col gap-1 text-sm">
+                <span className="text-slate-600">כיוון התאים</span>
+                <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm max-lg:min-h-11" value={latticeAxis} data-testid="prep-lattice-axis" onChange={(e) => onLatticeAxisChange(e.target.value as "x" | "y" | "z")}>
+                  <option value="x">X</option>
+                  <option value="y">Y</option>
+                  <option value="z">Z</option>
+                </select>
+              </label>
+            )}
           </>
         )}
       </div>
@@ -77,7 +113,12 @@ export function LightenCard(props: LightenCardProps) {
           משקל צפוי: כ-{g1(forecast)} ג׳ במקום {g1(weight)} ג׳ (הערכה גסה לפני החישוב).
         </p>
       )}
-      {mode === "lattice" && cellMm / 2 - latticeWallMm < DEFAULT_DESIGN_RULES.minPowderPassageMm && (
+      {mode === "lattice" && honeycomb && (
+        <p className="mt-2 text-xs text-slate-500" data-testid="prep-lattice-holes">
+          בין התאים נפתחים חורי מעבר של {HONEYCOMB_DEFAULTS.crossHoleMm} מ״מ כדי שהאבקה תצא. תא שחורי המעבר אינם מגיעים אליו נשאר מלא.
+        </p>
+      )}
+      {mode === "lattice" && !honeycomb && cellMm / 2 - latticeWallMm < DEFAULT_DESIGN_RULES.minPowderPassageMm && (
         <p className="mt-2 text-xs text-amber-700">
           המעבר בין דפנות השריג ({(cellMm / 2 - latticeWallMm).toFixed(1)} מ״מ) צר מ-{DEFAULT_DESIGN_RULES.minPowderPassageMm} מ״מ, והאבקה עלולה להיתקע בו.
         </p>

@@ -17,6 +17,8 @@ const sample = (name: string): string => join(process.cwd(), "test-assets/mjf-sa
 async function openPrep(page: Page): Promise<void> {
   await page.goto("/mjf-prep", { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("prep-file-input")).toBeAttached();
+  // The file input exists in the server's HTML; wait until it is wired up.
+  await expect(page.getByTestId("prep-ready")).toBeAttached();
 }
 
 /** Count viewer pixels matching a colour test — proves an overlay is DRAWN. */
@@ -147,19 +149,25 @@ test("asks about units, checks, lightens, drains, analyses and exports", async (
   assertQuiet();
 });
 
-test("reports a broken mesh and offers the repair", async ({ page }) => {
+test("reports a broken mesh and repairs it in the wizard without rebuilding the surface", async ({ page }) => {
   const assertQuiet = watchForErrors(page);
   await openPrep(page);
   await page.getByTestId("prep-file-input").setInputFiles(sample("trimesh_multibody.stl"));
   // 1 mm across: the module asks about units before anything else.
   await page.getByTestId("prep-unit-accept").click();
   await expect(page.getByTestId("prep-readiness")).toContainText("לא מוכן", { timeout: 90_000 });
-  await expect(page.getByTestId("prep-fix-meshOpen").or(page.getByTestId("prep-fix-meshNonManifold")).first()).toBeVisible();
-  await page.getByTestId("prep-fix-meshOpen").or(page.getByTestId("prep-fix-meshNonManifold")).first().click();
-  // Whatever the outcome, the user is told — success or an explained failure.
-  await expect(
-    page.getByTestId("prep-message-ok").or(page.getByTestId("prep-message-error")).or(page.getByTestId("prep-message-warn"))
-  ).toBeVisible({ timeout: 180_000 });
+  await page.getByTestId("prep-repair-open").first().click();
+  // Stage 1 says what is wrong, in numbers.
+  await expect(page.getByTestId("prep-repair-diagnosis")).toContainText("פאות בכיוון הפוך", { timeout: 60_000 });
+  await page.getByTestId("prep-repair-run-basic").click();
+  // The standard repair re-orients 38 triangles; that is enough here.
+  await expect(page.getByTestId("prep-repair-sound")).toBeVisible({ timeout: 120_000 });
+  await expect(page.getByTestId("prep-repair-basic-result")).toContainText("גופים");
+  await expect(page.getByTestId("prep-repair-state-3")).toHaveText("דולג");
+  await expect(page.getByTestId("prep-repair-state-4")).toHaveText("דולג");
+  await page.getByTestId("prep-repair-done").click();
+  await expect(page.getByTestId("prep-readiness")).not.toContainText("לא מוכן");
+  await expect(page.getByTestId("prep-repair-open")).toHaveCount(0);
   assertQuiet();
 });
 
@@ -289,7 +297,10 @@ test("every finding proposes a fix, and thin walls are thickened by the minimum 
   expect(count).toBeGreaterThan(0);
   for (let i = 0; i < count; i++) {
     const item = findings.nth(i);
-    const proposals = (await item.locator('[data-testid^="prep-fix-"]').count()) + (await item.locator('[data-testid^="prep-hint-"]').count());
+    const proposals =
+      (await item.locator('[data-testid^="prep-fix-"]').count()) +
+      (await item.locator('[data-testid^="prep-hint-"]').count()) +
+      (await item.getByTestId("prep-repair-open").count());
     expect(proposals, await item.innerText()).toBeGreaterThan(0);
   }
 

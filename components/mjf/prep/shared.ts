@@ -3,8 +3,10 @@
  * (components/mjf/prep/*) and PrepModule.tsx.
  */
 
+import type { ReactNode } from "react";
 import type { MeshData } from "@/lib/geometry/meshData";
 import type { Finding } from "@/lib/mjf/checks";
+import type { LabelPlacement } from "@/lib/mjf/labels";
 import type { DrainHole } from "@/lib/mjf/lighten";
 import { getMjfMachine } from "@/lib/mjf/profiles";
 import type { LengthUnit } from "@/lib/mjf/units";
@@ -16,7 +18,14 @@ export type HoleSpec =
   | { id: number; kind: "auto"; hole: DrainHole; diameterMm: number }
   | { id: number; kind: "manual"; point: Vec3; normal: Vec3; diameterMm: number };
 
-export type Overlay = "none" | "thin" | "thick" | "gap" | "stress" | "regions";
+/** `mark:<finding id>` paints the triangles that finding carries. */
+export type Overlay = "none" | "thin" | "thick" | "gap" | "stress" | "regions" | `mark:${string}`;
+
+/** The overlay a finding switches on, or null when it has nothing to show. */
+export function findingOverlay(f: Finding): Overlay | null {
+  if (!f.overlay) return null;
+  return f.overlay === "mark" ? (f.markTriangles && f.markTriangles.length > 0 ? `mark:${f.id}` : null) : f.overlay;
+}
 export type Message = { tone: "error" | "warn" | "info" | "ok"; text: string; action?: "drain" | "nest" };
 
 export interface PrepSession {
@@ -31,11 +40,45 @@ export interface PrepSession {
   upChoice: number;
   step: StepId;
   materialId: string;
+  approval?: GeometryApproval | null;
+  labelBans?: string[];
+  labelField?: LabelPlacement | null;
+}
+
+/**
+ * What a card shows in the viewer INSTEAD of the part while a proposal is on
+ * screen. The part itself does not change until the proposal is applied.
+ */
+export interface ViewerPreview {
+  mesh: MeshData;
+  triangleColors?: Float32Array | null;
+  /** One line explaining the colours. */
+  legendHe?: string;
+  /** react-three-fiber nodes drawn with it, in the part's coordinates. */
+  extra?: ReactNode;
+}
+
+/** The pricer's sign-off on changes to the customer's geometry (gate G1b). */
+export interface GeometryApproval {
+  initials: string;
+  reference: string;
 }
 
 export interface HistoryEntry {
   labelHe: string;
   mesh: MeshData;
+  /**
+   * Set when the step changed the CUSTOMER'S geometry (shrink-wrap, cut,
+   * hollowing, hole closing…): what changed, with its numbers. Such a part
+   * cannot go to the nesting list before the change is approved.
+   */
+  customerChangeHe?: string;
+  /**
+   * True when the change must be signed off before the part can go to the
+   * nesting list (shrink-wrap, hole closing). Other recorded changes ask for
+   * the sign-off without blocking.
+   */
+  customerChangeBlocks?: boolean;
   /** Volume, not grams: the material can change after the entry is made. */
   volumeMm3: number;
 }
@@ -50,7 +93,11 @@ export const SEVERITY_STYLE: Record<Finding["severity"], { dot: string; labelHe:
 
 /** Button label for a finding's fix, or null when there is no tool for it yet. */
 export function fixLabelHe(fix: Finding["fix"], targetMm?: number): string | null {
-  if (fix === "repair") return "תקן אוטומטית";
+  if (fix === "repair") return "פתח אשף תיקון";
+  if (fix === "cleanMesh") return "נקה את הרשת";
+  if (fix === "enlargeHoles") return targetMm ? `הגדל ל-${targetMm} מ״מ` : "הגדל את החורים";
+  if (fix === "reorient") return "סובב את החלק";
+  if (fix === "unionBodies") return "אחד את הגופים";
   if (fix === "thicken") return targetMm ? `עבה את הדפנות הדקות ל-${targetMm} מ״מ` : "עבה את הדפנות הדקות";
   if (fix === "widenGap") return targetMm ? `הרחב את המרווחים ל-${targetMm} מ״מ` : "הרחב את המרווחים";
   if (fix === "rotateToFit") return "סובב לכיוון שנכנס לתא";
@@ -63,3 +110,23 @@ export function fixLabelHe(fix: Finding["fix"], targetMm?: number): string | nul
 
 export const g1 = (v: number): string => (v >= 100 ? v.toFixed(0) : v.toFixed(1));
 export const grams = (volumeMm3: number, density: number): number => (volumeMm3 / 1000) * density;
+
+export type FindingGroupId = "blocking" | "mesh" | "rules" | "bodies";
+
+export const FINDING_GROUPS: { id: FindingGroupId; labelHe: string }[] = [
+  { id: "blocking", labelHe: "חוסמים הדפסה" },
+  { id: "mesh", labelHe: "רשת" },
+  { id: "rules", labelHe: "כללי תכן" },
+  { id: "bodies", labelHe: "גופים" },
+];
+
+const MESH_IDS = new Set(["meshOpen", "meshNonManifold", "meshLeaky", "degenerate-tris", "short-edges", "sliver-faces"]);
+const BODY_IDS = new Set(["multiBody", "bodyClearance", "bodies-overlap"]);
+
+/** Which group a finding is listed under. Anything that blocks printing comes first. */
+export function findingGroup(f: Finding): FindingGroupId {
+  if (f.severity === "error") return "blocking";
+  if (MESH_IDS.has(f.id)) return "mesh";
+  if (BODY_IDS.has(f.id)) return "bodies";
+  return "rules";
+}
