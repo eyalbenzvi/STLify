@@ -13,7 +13,7 @@ import type { MeshData } from "@/lib/geometry/meshData";
 import { repairMesh, type RepairStageReport } from "@/lib/geometry/repair/diagnose";
 import { previewRegions, runStrengthAnalysis, type RegionPreview, type StrengthResult, type StrengthScenario } from "@/lib/strength";
 import { voxelizeMesh } from "@/lib/voxel/voxelize";
-import { checkPart, type PartReport } from "../checks";
+import { checkPart, type HoleRef, type PartReport } from "../checks";
 import {
   drillDrainHoles,
   lightenPart,
@@ -27,9 +27,11 @@ import {
   type LightenSettings,
   type WeightTargetResult,
 } from "../lighten";
+import { cleanMeshQuality, type CleanResult } from "../meshQuality";
 import { separateBodies, splitToFitChamber, type PiecesResult } from "../partFixes";
 import { getMjfMachine, getMjfMaterial, type MjfDesignRules } from "../profiles";
 import { thickenWalls, widenGaps, type ReshapeResult } from "../reshape";
+import { enlargeHoles, exactOverlapMm3, unionBodies, type RuleFixResult } from "../ruleFixes";
 import type { MjfJobHandlers } from "./context";
 
 export interface PrepJobMap {
@@ -38,9 +40,16 @@ export interface PrepJobMap {
     output: PartReport;
   };
   repair: {
-    input: { mesh: MeshData };
+    /** `allowRebuild: false` keeps the customer's surface: no voxel rebuild. */
+    input: { mesh: MeshData; allowRebuild?: boolean; fillHoles?: boolean };
     output: { succeeded: boolean; mesh: MeshData | null; messageHe: string; stages: RepairStageReport[] };
   };
+  /** F-31: weld near-coincident vertices and flip flat triangles. */
+  cleanMesh: { input: { mesh: MeshData; shortEdgeMm: number; sliverAspectRatio: number }; output: CleanResult };
+  /** F-32: drill small holes out to the minimum diameter. */
+  enlargeHoles: { input: { mesh: MeshData; holes: HoleRef[]; targetDiameterMm: number; minWallMm: number }; output: RuleFixResult };
+  /** F-33: merge overlapping bodies. */
+  unionBodies: { input: { mesh: MeshData }; output: RuleFixResult };
   lighten: { input: { mesh: MeshData; settings: LightenSettings }; output: LightenOutcome };
   /** Where holes WOULD go, without changing the part. */
   reshape: {
@@ -88,14 +97,40 @@ export interface PrepJobMap {
 
 export const prepHandlers: MjfJobHandlers<PrepJobMap> = {
   async check(input, ctx) {
+    // The kernel gives the exact overlap of two bodies; without it the
+    // check still runs and counts the overlap on voxels.
+    const kernel = await getGeometryKernel().catch(() => null);
     return checkPart(input.mesh, getMjfMachine(input.machineId), getMjfMaterial(input.materialId), input.rules, {
       onProgress: ctx.onProgress,
+      exactOverlap: kernel ? (a, b) => exactOverlapMm3(kernel, a, b) : undefined,
     });
+  },
+
+  async cleanMesh(input, ctx) {
+    ctx.onProgress(0.3, "מנקה את הרשת");
+    return cleanMeshQuality(input.mesh, input.shortEdgeMm, input.sliverAspectRatio);
+  },
+
+  async enlargeHoles(input, ctx) {
+    ctx.onProgress(0.1, "טוען את ליבת הגאומטריה");
+    const kernel = await getGeometryKernel();
+    ctx.onProgress(0.4, "מגדיל חורים");
+    return enlargeHoles(kernel, input.mesh, input.holes, input.targetDiameterMm, input.minWallMm);
+  },
+
+  async unionBodies(input, ctx) {
+    ctx.onProgress(0.1, "טוען את ליבת הגאומטריה");
+    const kernel = await getGeometryKernel();
+    ctx.onProgress(0.4, "מאחד גופים");
+    return unionBodies(kernel, input.mesh);
   },
 
   async repair(input, ctx) {
     ctx.onProgress(0.1, "מתקן את הרשת");
-    const report = await repairMesh(input.mesh);
+    const report = await repairMesh(input.mesh, {
+      allowVoxelRemesh: input.allowRebuild !== false,
+      fillHoles: input.fillHoles !== false,
+    });
     return { succeeded: report.succeeded, mesh: report.mesh, messageHe: report.messageHe, stages: report.stages };
   },
 

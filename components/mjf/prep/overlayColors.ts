@@ -1,7 +1,7 @@
 /** Per-triangle colours of the part for the overlay that is switched on. */
 
 import type { PartReport } from "@/lib/mjf/checks";
-import { DEFAULT_DESIGN_RULES } from "@/lib/mjf/profiles";
+import { DEFAULT_DESIGN_RULES, type MjfDesignRules } from "@/lib/mjf/profiles";
 import type { RegionPreview, StrengthResult } from "@/lib/strength";
 import type { Overlay } from "./shared";
 
@@ -11,7 +11,8 @@ export function overlayColors(
   report: PartReport | null,
   strength: StrengthResult | null,
   regions: Pick<RegionPreview, "fixedTriangles" | "loadTriangles"> | null,
-  limitMpa: number
+  limitMpa: number,
+  rules: MjfDesignRules = DEFAULT_DESIGN_RULES
 ): Float32Array | null {
   const base = [0.62, 0.66, 0.72];
   const paint = (n: number, pick: (t: number) => [number, number, number] | null): Float32Array => {
@@ -27,12 +28,12 @@ export function overlayColors(
   if (overlay === "thin" && report) {
     const w = report.wallThickness;
     return paint(w.length, (t) =>
-      w[t] < DEFAULT_DESIGN_RULES.minWallErrorMm ? [0.86, 0.15, 0.15] : w[t] < DEFAULT_DESIGN_RULES.minWallWarnMm ? [0.96, 0.62, 0.04] : null
+      w[t] < rules.minWallErrorMm ? [0.86, 0.15, 0.15] : w[t] < rules.minWallWarnMm ? [0.96, 0.62, 0.04] : null
     );
   }
   if (overlay === "thick" && report) {
     const s = report.sectionThickness;
-    const limit = DEFAULT_DESIGN_RULES.thickSectionWarnMm;
+    const limit = rules.thickSectionWarnMm;
     return paint(s.length, (t) => {
       if (s[t] <= limit) return null;
       const k = Math.min(1, (s[t] - limit) / limit);
@@ -41,7 +42,16 @@ export function overlayColors(
   }
   if (overlay === "gap" && report) {
     const g = report.gapWidth;
-    return paint(g.length, (t) => (g[t] < DEFAULT_DESIGN_RULES.minBodyClearanceMm ? [0.96, 0.62, 0.04] : null));
+    return paint(g.length, (t) => (g[t] < rules.minBodyClearanceMm ? [0.96, 0.62, 0.04] : null));
+  }
+  if (overlay.startsWith("mark:") && report) {
+    const finding = report.findings.find((f) => `mark:${f.id}` === overlay);
+    if (!finding?.markTriangles) return null;
+    const marked = new Uint8Array(report.triangleCount);
+    for (const t of finding.markTriangles) if (t < marked.length) marked[t] = 1;
+    // Red for what is wrong; orange for what is only a note.
+    const tone: [number, number, number] = finding.severity === "info" ? [0.96, 0.62, 0.04] : [0.86, 0.15, 0.15];
+    return paint(report.triangleCount, (t) => (marked[t] ? tone : null));
   }
   if (overlay === "regions" && regions) {
     // Blue = held, magenta = loaded: neither is a status colour.

@@ -111,7 +111,13 @@ export function getMjfMaterial(id: string): MjfMaterialProfile {
   return MJF_MATERIALS.find((m) => m.id === id) ?? MJF_MATERIALS[0];
 }
 
-/** Design-rule thresholds for the part-preparation checks. */
+/**
+ * Design-rule thresholds for the part-preparation checks.
+ *
+ * Sources (docs/ROADMAP-PLAN.md §8.2): [published] = HP / material-maker
+ * design guidance as recalled by the reviewing print expert, to be verified;
+ * [estimate] = shop experience. Every value is editable in the UI.
+ */
 export interface MjfDesignRules {
   /** Below this a wall is an error. */
   minWallErrorMm: number;
@@ -121,10 +127,30 @@ export interface MjfDesignRules {
   thickSectionWarnMm: number;
   /** Narrowest passage powder is assumed to drain through. */
   minPowderPassageMm: number;
-  /** Smallest hole that reliably stays open. */
+  /** Smallest hole that reliably stays open (warning below). */
   minHoleDiameterMm: number;
-  /** Gap below which separate bodies may fuse together. */
+  /** Below this a hole fuses shut. [published] */
+  minHoleClosedMm: number;
+  /** A blind hole deeper than this many diameters is hard to clean. [estimate] */
+  blindHoleDepthRatio: number;
+  /** Gap below which bodies printed together fuse. [published 0.7 → was 0.5] */
   minBodyClearanceMm: number;
+  /** Smallest height/depth of an embossed or debossed detail. [published] */
+  minEmbossMm: number;
+  /** Below this diameter a pin is fragile whatever its length. [estimate] */
+  minPinDiameterMm: number;
+  /** Below this diameter a LONG pin breaks in cleaning. [estimate] */
+  minLongPinDiameterMm: number;
+  /** Length from which a pin counts as long, mm. [estimate] */
+  longPinLengthMm: number;
+  /** Faces closer than this to the XY plane show layer steps, degrees. [published] */
+  shallowFaceAngleDeg: number;
+  /** A part whose largest dimension is below this is easily lost in cleaning, mm. [estimate] */
+  tinyPartMm: number;
+  /** Edges shorter than this are a mesh-quality finding, mm. */
+  shortEdgeMm: number;
+  /** Triangles longer than this many times their height are slivers. */
+  sliverAspectRatio: number;
   /** Length/thickness ratio above which a flat part is a warp risk. */
   warpAspectRatio: number;
   /** Flat-part length below which warp is not flagged, mm. */
@@ -137,10 +163,45 @@ export const DEFAULT_DESIGN_RULES: MjfDesignRules = {
   thickSectionWarnMm: 10,
   minPowderPassageMm: 2,
   minHoleDiameterMm: 1,
-  minBodyClearanceMm: 0.5,
+  minHoleClosedMm: 0.5,
+  blindHoleDepthRatio: 3,
+  minBodyClearanceMm: 0.7,
+  minEmbossMm: 1,
+  minPinDiameterMm: 1,
+  minLongPinDiameterMm: 2,
+  longPinLengthMm: 10,
+  shallowFaceAngleDeg: 20,
+  tinyPartMm: 5,
+  shortEdgeMm: 0.01,
+  sliverAspectRatio: 1000,
   warpAspectRatio: 40,
   warpMinLengthMm: 150,
 };
+
+/** Per-material overrides of the defaults. TPU is stricter. [estimate] */
+const MATERIAL_RULE_OVERRIDES: Record<string, Partial<MjfDesignRules>> = {
+  tpu01: { minWallErrorMm: 1.0, minWallWarnMm: 1.5, minBodyClearanceMm: 1.0 },
+};
+
+/** The shipped defaults for a material (before the user's own edits). */
+export function defaultDesignRulesFor(materialId: string): MjfDesignRules {
+  return { ...DEFAULT_DESIGN_RULES, ...(MATERIAL_RULE_OVERRIDES[materialId] ?? {}) };
+}
+
+/** Defaults for a material with the user's stored edits applied on top. */
+export function designRulesFor(materialId: string, edits?: Partial<MjfDesignRules> | null): MjfDesignRules {
+  const base = defaultDesignRulesFor(materialId);
+  if (!edits) return base;
+  const out = { ...base };
+  for (const key of Object.keys(base) as (keyof MjfDesignRules)[]) {
+    const v = edits[key];
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) out[key] = v;
+  }
+  return out;
+}
+
+/** Fit between parts assembled AFTER printing: total (diametral) clearance, mm. [published] */
+export const ASSEMBLY_CLEARANCE_MM = 0.4;
 
 /** Defaults for the weight-reduction operations. */
 export interface MjfPrepDefaults {

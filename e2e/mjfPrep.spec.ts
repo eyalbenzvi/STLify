@@ -17,6 +17,8 @@ const sample = (name: string): string => join(process.cwd(), "test-assets/mjf-sa
 async function openPrep(page: Page): Promise<void> {
   await page.goto("/mjf-prep", { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("prep-file-input")).toBeAttached();
+  // The file input exists in the server's HTML; wait until it is wired up.
+  await expect(page.getByTestId("prep-ready")).toBeAttached();
 }
 
 /** Count viewer pixels matching a colour test — proves an overlay is DRAWN. */

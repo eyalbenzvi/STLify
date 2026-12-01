@@ -23,13 +23,15 @@ import { HE } from "@/lib/mjf/hebrew";
 import { latticeFillFraction, type DrainSide } from "@/lib/mjf/lighten";
 import { adviseOrientation } from "@/lib/mjf/orientationAdvice";
 import {
-  DEFAULT_DESIGN_RULES,
   DEFAULT_PREP,
   EMPTY_COST_RATES,
   MJF_MATERIALS,
+  designRulesFor,
   getMjfMaterial,
   type MjfCostRates,
+  type MjfDesignRules,
 } from "@/lib/mjf/profiles";
+import { PREP_RULES_KEY } from "@/lib/parts/keys/prep";
 import { UNIT_LABEL_HE, UNIT_SCALE, type LengthUnit, type UnitGuess } from "@/lib/mjf/units";
 import { ORIENTATIONS, rotateMesh } from "@/lib/nesting/orientations";
 import { loadStlBuffer, toMillimetres } from "@/lib/parts/intake";
@@ -56,11 +58,13 @@ import {
   SecondaryButton,
   type StepDef,
 } from "./ModuleShell";
+import { CameraFocus } from "./prep/CameraFocus";
 import { DrainCard } from "./prep/DrainCard";
 import { CostEstimateCard, ExportPanel } from "./prep/ExportPanel";
 import { FindingsList } from "./prep/FindingsList";
 import { LightenCard } from "./prep/LightenCard";
 import { overlayColors } from "./prep/overlayColors";
+import { RulesEditor } from "./prep/RulesEditor";
 import { StrengthPanel } from "./prep/StrengthPanel";
 import { g1, grams, machine, type HistoryEntry, type HoleSpec, type Message, type Overlay, type PrepSession, type StepId } from "./prep/shared";
 
@@ -105,6 +109,12 @@ export function PrepModule() {
   const [restored, setRestored] = useState(false);
   const handle = useRef<MjfJobHandle<unknown> | null>(null);
   const drainCard = useRef<HTMLElement | null>(null);
+  /** The user's edits to the check thresholds, per material id. */
+  const [ruleEdits, setRuleEdits] = useState<Record<string, Partial<MjfDesignRules>>>({});
+  const ruleEditsRef = useRef<Record<string, Partial<MjfDesignRules>>>({});
+  const [rulesOpen, setRulesOpen] = useState(false);
+  /** Where the camera was last sent (a finding's occurrence). */
+  const [focus, setFocus] = useState<{ point: { x: number; y: number; z: number }; key: number } | null>(null);
 
   // Improve
   const [mode, setMode] = useState<"hollow" | "lattice">("hollow");
@@ -146,6 +156,7 @@ export function PrepModule() {
   const [nestQuantity, setNestQuantity] = useState(1);
 
   const material = getMjfMaterial(materialId);
+  const rules = useMemo(() => designRulesFor(materialId, ruleEdits[materialId]), [materialId, ruleEdits]);
   const preset = SCENARIO_PRESETS.find((p) => p.id === presetId) ?? SCENARIO_PRESETS[0];
 
   const setStep = (next: StepId): void => {
@@ -210,9 +221,10 @@ export function PrepModule() {
   const runCheck = useCallback(
     async (target: MeshData, material_: string): Promise<PartReport | null> => {
       const r = await run("בודק את החלק", (o) =>
-        runMjfJob("check", { mesh: target, machineId: machine.id, materialId: material_, rules: DEFAULT_DESIGN_RULES }, o)
+        runMjfJob("check", { mesh: target, machineId: machine.id, materialId: material_, rules: designRulesFor(material_, ruleEditsRef.current[material_]) }, o)
       );
       if (r) setReport(r);
+      setFocus(null);
       return r;
     },
     [run]
@@ -342,7 +354,15 @@ export function PrepModule() {
     type Handoff = { name: string; rawMesh: MeshData; unit: LengthUnit; partId?: string; materialId?: string };
     const arriving = window.location.search.includes("handoff");
     let alive = true;
-    void (arriving ? storeGet<Handoff>(PREP_HANDOFF_KEY) : Promise.resolve<Handoff | undefined>(undefined)).then((h) => {
+    void (async () => {
+      // The thresholds are read first, so the first check already uses them.
+      const edits = await storeGet<Record<string, Partial<MjfDesignRules>>>(PREP_RULES_KEY);
+      if (alive && edits) {
+        ruleEditsRef.current = edits;
+        setRuleEdits(edits);
+      }
+      return arriving ? storeGet<Handoff>(PREP_HANDOFF_KEY) : undefined;
+    })().then((h) => {
       if (!alive) return;
       // The hand-off is read once; a reload of the same address finds it
       // gone and continues from the saved session instead.
@@ -453,7 +473,7 @@ export function PrepModule() {
     const r = await run("מאתר היכן לקדוח", (o) =>
       runMjfJob(
         "drainPlan",
-        { mesh: base, sides: drainSides, diameterMm: drainDiameter, passageMm: DEFAULT_DESIGN_RULES.minPowderPassageMm },
+        { mesh: base, sides: drainSides, diameterMm: drainDiameter, passageMm: rules.minPowderPassageMm },
         o
       )
     );
@@ -597,8 +617,54 @@ export function PrepModule() {
     }));
   };
 
+  /** Change one threshold (or reset them all) for this material, and check again. */
+  const editRules = (next: Partial<MjfDesignRules> | null): void => {
+    const edits = { ...ruleEditsRef.current };
+    if (next === null) delete edits[materialId];
+    else edits[materialId] = { ...edits[materialId], ...next };
+    ruleEditsRef.current = edits;
+    setRuleEdits(edits);
+    void storeSet(PREP_RULES_KEY, edits);
+    if (mesh) void runCheck(mesh, materialId);
+  };
+
+  /** F-31: weld near-coincident vertices and flip flat triangles. */
+  const cleanMesh = async (): Promise<void> => {
+    if (!mesh) return;
+    const r = await run("מנקה את הרשת", (o) => runMjfJob("cleanMesh", { mesh, shortEdgeMm: rules.shortEdgeMm, sliverAspectRatio: rules.sliverAspectRatio }, o));
+    if (!r) return;
+    if (r.refusedHe) {
+      setMessage({ tone: "warn", text: `הרשת לא נוקתה: ${r.refusedHe} החלק נשאר כפי שהיה.` });
+      return;
+    }
+    const left = r.after.degenerate.length + r.after.slivers.length + r.after.shortEdgeCount;
+    await commit("ניקוי רשת", r.mesh, () => ({
+      tone: left === 0 ? "ok" : "warn",
+      text:
+        `הרשת נוקתה: אוחדו ${r.weldedVertices} קודקודים, תוקנו ${r.flippedCaps + r.removedTriangles} משולשים בלי שטח. הנפח לא השתנה.` +
+        (left > 0 ? ` נשארו ${left} פגמים שהניקוי לא יכול להסיר בלי לשנות את הצורה; הם אינם חוסמים הדפסה.` : ""),
+    }));
+  };
+
+  /** F-32 / F-33: a kernel fix that either improves the part or leaves it alone. */
+  const ruleFix = async (kind: "enlargeHoles" | "unionBodies", f: Finding): Promise<void> => {
+    if (!mesh) return;
+    const r =
+      kind === "enlargeHoles"
+        ? await run("מגדיל חורים", (o) =>
+            runMjfJob("enlargeHoles", { mesh, holes: f.holes ?? [], targetDiameterMm: f.fixTargetMm ?? rules.minHoleDiameterMm, minWallMm: rules.minWallErrorMm }, o)
+          )
+        : await run("מאחד גופים", (o) => runMjfJob("unionBodies", { mesh }, o));
+    if (!r) return;
+    if (r.refusedHe) {
+      setMessage({ tone: "error", text: `${kind === "enlargeHoles" ? "החורים לא הוגדלו" : "הגופים לא אוחדו"}: ${r.refusedHe} החלק נשאר כפי שהיה.` });
+      return;
+    }
+    await commit(kind === "enlargeHoles" ? `הגדלת חורים ל-${f.fixTargetMm} מ״מ` : "איחוד גופים", r.mesh, () => ({ tone: "ok", text: r.messageHe }));
+  };
+
   /** Turn the part to the diagonal orientation in which it fits the chamber. */
-  const rotateBy = async (rotation: number[]): Promise<void> => {
+  const rotateBy = async (rotation: number[], labelHe = "סיבוב לאלכסון שנכנס לתא", noteHe = "החלק סובב לכיוון שבו הוא נכנס לתא. בטבלת הקינון בחרו ״נעול״ בכיוון ההדפסה שלו, אחרת הקינון יסובב אותו חזרה."): Promise<void> => {
     if (!mesh) return;
     const p = mesh.positions;
     const out = new Float32Array(p.length);
@@ -607,7 +673,7 @@ export function PrepModule() {
     }
     const rotated = toMillimetres({ positions: out, indices: mesh.indices }, "mm");
     resetDrain();
-    await commit("סיבוב לאלכסון שנכנס לתא", rotated, () => ({ tone: "ok", text: "החלק סובב לכיוון שבו הוא נכנס לתא. בטבלת הקינון בחרו ״נעול״ בכיוון ההדפסה שלו, אחרת הקינון יסובב אותו חזרה." }), { reframe: true });
+    await commit(labelHe, rotated, () => ({ tone: "ok", text: noteHe }), { reframe: true });
   };
 
   /** Cut to fit the chamber, or separate bodies; the pieces go to the nesting list. */
@@ -704,8 +770,8 @@ export function PrepModule() {
 
   const stressLimit = strength?.allowableMpa ?? material.strengthMpa / DEFAULT_PREP.requiredSafetyFactor;
   const triangleColors = useMemo(
-    () => overlayColors(overlay, report, strength, regions ?? strength, stressLimit),
-    [overlay, report, strength, regions, stressLimit]
+    () => overlayColors(overlay, report, strength, regions ?? strength, stressLimit, rules),
+    [overlay, report, strength, regions, stressLimit, rules]
   );
 
   const markers = useMemo<ViewerMarker[]>(() => {
@@ -794,6 +860,10 @@ export function PrepModule() {
     if (f.fix === "repair") void repair();
     else if (f.fix === "thicken" || f.fix === "widenGap") void reshapeTo(f.fix, f.fixTargetMm ?? 1);
     else if (f.fix === "rotateToFit" && f.fixRotation) void rotateBy(f.fixRotation);
+    else if (f.fix === "reorient" && f.fixRotation)
+      void rotateBy(f.fixRotation, "סיבוב נגד מדרגות שכבה", "החלק סובב. בטבלת הקינון בחרו ״סיבוב אופקי בלבד״ או ״נעול״ כדי שהכיוון הזה יישמר.");
+    else if (f.fix === "cleanMesh") void cleanMesh();
+    else if (f.fix === "enlargeHoles" || f.fix === "unionBodies") void ruleFix(f.fix, f);
     else if (f.fix === "split") void toPieces("chamber");
     else if (f.fix === "separate") void toPieces("bodies");
     else setStep("improve");
@@ -808,6 +878,9 @@ export function PrepModule() {
   if (step === "load") {
     panel = (
       <div className="flex flex-col gap-3">
+        {/* Present only once the page is interactive: a file handed to the
+            input before that is lost, and browser tests wait for this. */}
+        {restored && <span hidden data-testid="prep-ready" />}
         <DropZone
           titleHe="גררו לכאן קובץ STL"
           hintHe="אפשר לגרור לכל מקום במסך, או ללחוץ לבחירת קובץ. הקובץ נשאר במחשב הזה ואינו נשלח לשום מקום."
@@ -889,7 +962,14 @@ export function PrepModule() {
               </p>
             </div>
             {report.findings.length === 0 && <Notice tone="ok">לא נמצאו בעיות בבדיקות התכן.</Notice>}
-            <FindingsList findings={report.findings} busy={busy} overlay={overlay} onApplyFix={applyFix} onOverlayChange={setOverlay} />
+            <FindingsList
+              findings={report.findings}
+              busy={busy}
+              overlay={overlay}
+              onApplyFix={applyFix}
+              onOverlayChange={setOverlay}
+              onFocus={(point) => setFocus((f) => ({ point, key: (f?.key ?? 0) + 1 }))}
+            />
             <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
               <dt className="text-slate-500">מידות</dt>
               <dd dir="ltr" className="text-end" data-testid="prep-dims">{report.mass.sizeMm.x.toFixed(1)} × {report.mass.sizeMm.y.toFixed(1)} × {report.mass.sizeMm.z.toFixed(1)} mm</dd>
@@ -954,6 +1034,16 @@ export function PrepModule() {
                 <p className="mt-2 text-xs text-slate-400">ההמלצה לפי גובה בנייה, מדרגות שכבה ומשטחים עליונים. הקינון רשאי לבחור כיוון אחר אם החלק לא ננעל בטבלה.</p>
               </div>
             )}
+            <RulesEditor
+              materialId={materialId}
+              materialNameHe={material.nameHe}
+              rules={rules}
+              disabled={busy}
+              onChange={(key, value) => editRules({ [key]: value })}
+              onReset={() => editRules(null)}
+              open={rulesOpen}
+              onOpenChange={setRulesOpen}
+            />
             {clean ? (
               <>
                 <PrimaryButton onClick={() => setStep("export")} testId="prep-to-export">
@@ -1171,6 +1261,11 @@ export function PrepModule() {
               frameKey={frameKey}
               showAxes
               markers={step === "improve" ? markers : undefined}
+              partChildren={
+                focus && report ? (
+                  <CameraFocus point={focus.point} focusKey={focus.key} distanceMm={Math.max(12, Math.max(report.mass.sizeMm.x, report.mass.sizeMm.y, report.mass.sizeMm.z) * 0.45)} />
+                ) : undefined
+              }
               onPick={
                 picking && step === "improve"
                   ? (point, normal) => {
@@ -1185,6 +1280,14 @@ export function PrepModule() {
                 {overlay === "thin" && "אדום: דק מדי · כתום: דק · אפור: תקין"}
                 {overlay === "thick" && "כתום עד אדום: אזור עבה מדי · אפור: תקין"}
                 {overlay === "gap" && "כתום: פונה אל מרווח צר מדי · אפור: תקין"}
+                {overlay.startsWith("mark:") &&
+                  (overlay === "mark:bodies-overlap" || overlay === "mark:bodyClearance"
+                    ? "אדום: הפאות שבהן הגופים חופפים או קרובים מדי · אפור: תקין"
+                    : overlay === "mark:shallow-face"
+                      ? "מסומן: פאות כמעט שטוחות, ייראו בהן מדרגות · אפור: תקין"
+                      : ["mark:degenerate-tris", "mark:short-edges", "mark:sliver-faces"].includes(overlay)
+                        ? "מסומן: משולשים בעייתיים · אפור: תקין"
+                        : "אדום: מתחת לסף · אפור: תקין")}
                 {overlay === "regions" && "כחול: מקובע · סגול: עמוס · אפור: חופשי"}
                 {overlay === "stress" && `כחול: לא עמוס · אדום: ${stressLimit.toFixed(1)} MPa ומעלה (חוזק ${material.strengthMpa} חלקי מקדם ביטחון ${DEFAULT_PREP.requiredSafetyFactor})`}
               </div>
