@@ -53,6 +53,8 @@ export interface MechSettings {
   edgeSnapMm: number;
   /** How far a rib is sunk into the body before the union (mm). */
   ribEmbedMm: number;
+  /** A rib end this close to a wall is carried on into it (mm). */
+  ribEndSnapMm: number;
   /** Tolerance of the measured-wall acceptance of the open shell (mm). */
   shellMeasureToleranceMm: number;
 }
@@ -72,6 +74,7 @@ export const MECH_SETTINGS: MechSettings = {
   chamferMaxFaceFraction: 0.4,
   edgeSnapMm: 1.5,
   ribEmbedMm: 1,
+  ribEndSnapMm: 2,
   shellMeasureToleranceMm: 0.02,
 };
 

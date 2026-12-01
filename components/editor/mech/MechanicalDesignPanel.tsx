@@ -21,10 +21,11 @@ import { useEditor } from "../store";
 import { useIsDesktop } from "./fields";
 import { ChamferTool } from "./ChamferTool";
 import { HoleTool } from "./HoleTool";
+import { RibTool } from "./RibTool";
 import { ShellTool } from "./ShellTool";
 import type { MechToolProps } from "./toolProps";
 
-type MechToolId = "hole" | "shell" | "chamfer";
+type MechToolId = "hole" | "rib" | "shell" | "chamfer";
 
 interface ToolEntry {
   id: MechToolId;
@@ -37,6 +38,7 @@ interface ToolEntry {
 
 const TOOLS: ToolEntry[] = [
   { id: "hole", labelHe: "חור", titleHe: "אשף חורים: עובר, שקע, קונוס, תותב חום", needsBody: true, component: HoleTool },
+  { id: "rib", labelHe: "צלע", titleHe: "צלע חיזוק", needsBody: true, component: RibTool },
   { id: "shell", labelHe: "קליפה", titleHe: "קליפה פתוחה: חלול עם פתח בפאה אחת", needsBody: true, component: ShellTool },
   { id: "chamfer", labelHe: "שיפוע קצה", titleHe: "שיפוע קצוות (Chamfer)", needsBody: true, component: ChamferTool },
 ];

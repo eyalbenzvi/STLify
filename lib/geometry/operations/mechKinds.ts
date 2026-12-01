@@ -24,6 +24,7 @@ import {
   type HoleSpec,
   type HoleType,
 } from "./holeWizard";
+import { addRib } from "./rib";
 
 export interface HoleWizardParams {
   kind: "holeWizard";
@@ -56,10 +57,27 @@ export interface EdgeChamferParams {
   nz: number;
 }
 
+/** A rib between two picked points `a` and `b` of one flat face (normal `n`). */
+export interface RibParams {
+  kind: "rib";
+  thicknessMm: number;
+  heightMm: number;
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  nx: number;
+  ny: number;
+  nz: number;
+}
+
 declare module "@/lib/geometry/modifiers" {
   interface ExtensionModifierMap {
     holeWizard: HoleWizardParams;
     edgeChamfer: EdgeChamferParams;
+    rib: RibParams;
   }
 }
 
@@ -141,4 +159,34 @@ export const edgeChamferModifierKind = defineModifierKind<"edgeChamfer">({
       { point: { x: modifier.px, y: modifier.py, z: modifier.pz }, normal: { x: modifier.nx, y: modifier.ny, z: modifier.nz } },
       modifier.distanceMm
     ).solid,
+});
+
+export const RIB_DEFAULTS: RibParams = {
+  kind: "rib",
+  thicknessMm: 2,
+  heightMm: 10,
+  ax: 0,
+  ay: 0,
+  az: 0,
+  bx: 0,
+  by: 0,
+  bz: 0,
+  nx: 0,
+  ny: 0,
+  nz: 0,
+};
+
+export const ribModifierKind = defineModifierKind<"rib">({
+  kind: "rib",
+  nameHe: "צלע חיזוק",
+  createDefault: () => ({ ...RIB_DEFAULTS }),
+  describe: (modifier) => `עובי ${modifier.thicknessMm} מ״מ, גובה ${modifier.heightMm} מ״מ`,
+  apply: (kernel: GeometryKernel, solid: Solid, modifier) =>
+    addRib(kernel, solid, {
+      a: { x: modifier.ax, y: modifier.ay, z: modifier.az },
+      b: { x: modifier.bx, y: modifier.by, z: modifier.bz },
+      normal: { x: modifier.nx, y: modifier.ny, z: modifier.nz },
+      thicknessMm: modifier.thicknessMm,
+      heightMm: modifier.heightMm,
+    }).solid,
 });
