@@ -102,6 +102,7 @@ import { JobProgressOverlay } from "@/components/editor/JobProgressOverlay";
 import { EditorHeader } from "@/components/editor/EditorHeader";
 import { SketchModeHost } from "@/components/editor/sketch/SketchModeHost";
 import { TimelineSection } from "@/components/editor/sketch/TimelinePanel";
+import { ConfigurationsPanel } from "@/components/editor/sketch/ConfigurationsPanel";
 import {
   HistoryPanel,
   MemoryPanel,
@@ -1178,6 +1179,7 @@ function EditorInner() {
               errors={parameterTable.errors}
               onChange={handleParametersChange}
             />
+            <ConfigurationsPanel />
           </Section>
 
           <Section title="היסטוריה">
