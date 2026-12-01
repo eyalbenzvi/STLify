@@ -187,6 +187,20 @@ test.describe("editor QA regressions, desktop", () => {
     await buildPlate(page);
     await page.getByTestId("editor-timeline-select-0").click();
     await expect(page.locator("canvas").first()).toBeVisible();
+    // Sketch mode has redo: draw, undo, redo.
+    await page.getByTestId("editor-timeline-edit-0").click();
+    const status = page.getByTestId("editor-sketch-status");
+    const defined = await status.getAttribute("data-dof");
+    await page.getByTestId("editor-sketch-tool-point").click();
+    await page.getByTestId("editor-sketch-coords").fill("70,30");
+    await page.getByTestId("editor-sketch-coords").press("Enter");
+    await expect(status).toHaveAttribute("data-dof", "2");
+    await page.getByTestId("editor-sketch-undo").click();
+    await expect(status).toHaveAttribute("data-dof", defined ?? "0");
+    await page.getByTestId("editor-sketch-redo").click();
+    await expect(status).toHaveAttribute("data-dof", "2");
+    await page.getByTestId("editor-sketch-undo").click();
+    await page.getByTestId("editor-sketch-finish").click();
     await page.setViewportSize({ width: 390, height: 844 });
     const small = await page.evaluate(() =>
       [...document.querySelectorAll<HTMLElement>("input:not([type=checkbox]):not([type=range]):not([type=file]):not([type=color]), select, textarea")]
@@ -196,6 +210,9 @@ test.describe("editor QA regressions, desktop", () => {
     expect(small, "fields under 16 px make a phone zoom on focus").toEqual([]);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(0);
+    // A new sketch cannot be drawn on a phone: the line stands where the button is.
+    await expect(page.getByTestId("editor-create-sketch")).toHaveCount(0);
+    await expect(page.getByTestId("editor-create-sketch-desktop-only")).toContainText("זמין במחשב: סקיצה במידות");
     assertSilent();
   });
 });
