@@ -172,6 +172,8 @@ export interface RefusalView {
 export function RefusalNotice(props: {
   testId: string;
   refusal: RefusalView;
+  /** Test id of the fix buttons (default: `<testId>-fix-<i>`). */
+  fixTestId?: string;
   onFix?: (patch: Record<string, number | string>) => void;
 }) {
   const { refusal } = props;
@@ -187,7 +189,7 @@ export function RefusalNotice(props: {
               <button
                 key={index}
                 type="button"
-                data-testid={`${props.testId}-fix-${index}`}
+                data-testid={props.fixTestId ?? `${props.testId}-fix-${index}`}
                 className="rounded-md border border-red-300 bg-white px-2 py-1 text-xs text-red-800 hover:bg-red-100"
                 onClick={() => props.onFix?.(fix.patch as Record<string, number | string>)}
               >

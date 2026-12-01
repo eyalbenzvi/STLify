@@ -8,9 +8,10 @@
 
 import type { DesignDocument } from "@/types/design";
 import { buildDocument } from "../../buildDocument";
-import { getGeometryKernel, type Solid } from "../../kernel";
+import { getGeometryKernel, type GeometryKernel, type Solid } from "../../kernel";
 import type { MeshData } from "../../meshData";
 import { storeMesh } from "../../meshStore";
+import { applyModifiers, type Modifier } from "../../modifiers";
 import { shellSolid, type ShellOpening } from "../../operations/fillet";
 import { MechRefusal, type MechFix } from "../../operations/mechCommon";
 import { findModifierKind } from "../../registry/modifierKinds";
@@ -19,7 +20,16 @@ import type { GeometryJobHandlers } from "../context";
 /** A candidate modifier: its kind plus flat numeric / string parameters. */
 export type MechCandidate = { kind: string } & Record<string, number | string>;
 
-/** What a mechanical-design operation would do to the body, or why not. */
+export interface MechRefusalInfo {
+  whatHe: string;
+  whyHe: string;
+  fixes: MechFix[];
+  code: string;
+  /** Which candidate was refused (0-based). */
+  index: number;
+}
+
+/** What the candidate operations would do to the body, or why not. */
 export type MechCheckResult =
   | {
       ok: true;
@@ -29,15 +39,21 @@ export type MechCheckResult =
       warningsHe: string[];
       /** What was measured on the result, for the "done" line. */
       notesHe: string[];
+      /** Indices of the candidates that can be applied. */
+      applied: number[];
+      /** Candidates that were refused while others went through. */
+      skipped: MechRefusalInfo[];
     }
-  | { ok: false; whatHe: string; whyHe: string; fixes: MechFix[]; code: string };
+  | ({ ok: false } & MechRefusalInfo);
 
 export interface OperationsGeometryJobMap {
   /**
-   * The "show proposal" step of a mechanical-design tool: apply ONE candidate
-   * modifier to the layer's body and report the outcome, without touching the
-   * document. The body is `mesh` when the layer is a part of its own;
-   * otherwise it is built from `document` (which then holds just that layer).
+   * The "show proposal" step of a mechanical-design tool: apply the candidate
+   * modifiers, in order, to the layer's body and report the outcome, without
+   * touching the document. A refused candidate is skipped and reported, as
+   * the modifier stack does. The body is `mesh` when the layer is a part of
+   * its own; otherwise it is built from `document` (which then holds just
+   * that layer).
    */
   mechCheck: {
     payload: {
@@ -45,15 +61,15 @@ export interface OperationsGeometryJobMap {
       document: DesignDocument | null;
       meshes: { id: string; mesh: MeshData }[];
       layerId: string;
-      candidate: MechCandidate;
+      candidates: MechCandidate[];
     };
     result: MechCheckResult;
   };
 }
 
-function refusalResult(err: unknown): MechCheckResult {
+function refusalInfo(err: unknown, index: number): MechRefusalInfo {
   if (err instanceof MechRefusal) {
-    return { ok: false, whatHe: err.whatHe, whyHe: err.whyHe, fixes: err.fixes, code: err.code };
+    return { whatHe: err.whatHe, whyHe: err.whyHe, fixes: err.fixes, code: err.code, index };
   }
   const messageHe =
     typeof (err as { messageHe?: unknown })?.messageHe === "string"
@@ -65,65 +81,97 @@ function refusalResult(err: unknown): MechCheckResult {
   const split = messageHe.indexOf(". ");
   const suggestions = (err as { suggestionsHe?: unknown })?.suggestionsHe;
   return {
-    ok: false,
     whatHe: split > 0 ? messageHe.slice(0, split + 1) : "הפעולה לא בוצעה.",
     whyHe: split > 0 ? messageHe.slice(split + 2) : messageHe,
     fixes: Array.isArray(suggestions) ? suggestions.map((labelHe) => ({ labelHe: String(labelHe) })) : [],
     code: "error",
+    index,
   };
 }
 
-/** Apply one candidate modifier to a body. CONSUMES `solid`. */
-export async function checkMechCandidate(solid: Solid, candidate: MechCandidate): Promise<MechCheckResult> {
+/** Apply one candidate. CONSUMES `solid`; throws when it is refused. */
+function applyCandidate(
+  kernel: GeometryKernel,
+  solid: Solid,
+  candidate: MechCandidate,
+  warningsHe: string[],
+  notesHe: string[]
+): Solid {
+  if (candidate.kind === "shell") {
+    // The built-in shell modifier, with what it measured on the result.
+    const outcome = shellSolid(kernel, solid, {
+      wallThicknessMm: Number(candidate.wallThicknessMm),
+      opening: String(candidate.opening) as ShellOpening,
+    });
+    warningsHe.push(...outcome.warningsHe);
+    notesHe.push(
+      `דופן נמדדת: ${outcome.minWallMm.toFixed(1)}–${outcome.maxWallMm.toFixed(1)} מ״מ.`,
+      outcome.sealedVoids === 0 ? "אין חלל סגור." : "נשאר חלל סגור."
+    );
+    return outcome.solid;
+  }
+  const definition = findModifierKind(candidate.kind);
+  if (definition) {
+    // Missing fields take the kind's defaults, as they do when a file is loaded.
+    return definition.apply(kernel, solid, { ...definition.createDefault(), ...candidate }, warningsHe, {});
+  }
+  // Any other built-in modifier: through the stack, as the build applies it.
+  const applied = applyModifiers(kernel, solid, [{ ...candidate, id: "check", enabled: true } as unknown as Modifier]);
+  if (applied.errorsHe.length > 0) {
+    applied.solid.dispose();
+    throw new Error(applied.errorsHe[0].replace(/^[^:]*: /, ""));
+  }
+  warningsHe.push(...applied.warningsHe);
+  return applied.solid;
+}
+
+/** Apply the candidates to a body, in order. CONSUMES `solid`. */
+export async function checkMechCandidates(solid: Solid, candidates: MechCandidate[]): Promise<MechCheckResult> {
   const kernel = await getGeometryKernel();
   const volumeBefore = solid.volumeMm3();
   const warningsHe: string[] = [];
   const notesHe: string[] = [];
-  let result: Solid;
-  try {
-    if (candidate.kind === "shell") {
-      // The built-in shell modifier, with what it measured on the result.
-      const outcome = shellSolid(kernel, solid, {
-        wallThicknessMm: Number(candidate.wallThicknessMm),
-        opening: String(candidate.opening) as ShellOpening,
-      });
-      warningsHe.push(...outcome.warningsHe);
-      notesHe.push(
-        `דופן נמדדת: ${outcome.minWallMm.toFixed(1)}–${outcome.maxWallMm.toFixed(1)} מ״מ.`,
-        outcome.sealedVoids === 0 ? "אין חלל סגור." : "נשאר חלל סגור."
-      );
-      result = outcome.solid;
-    } else {
-      const definition = findModifierKind(candidate.kind);
-      if (!definition) {
-        solid.dispose();
-        return refusalResult(new Error(`סוג פעולה לא מוכר: ${candidate.kind}`));
+  const applied: number[] = [];
+  const skipped: MechRefusalInfo[] = [];
+  let current = solid;
+  for (let index = 0; index < candidates.length; index++) {
+    // Every operation consumes its input: keep a copy to continue from.
+    const fallback = current.duplicate();
+    try {
+      const next = applyCandidate(kernel, current, candidates[index], warningsHe, notesHe);
+      if (next.status() !== "NoError" || next.isEmpty()) {
+        next.dispose();
+        throw new Error("התוצאה אינה גוף תקין.");
       }
-      // Missing fields take the kind's defaults, as they do when a file is loaded.
-      result = definition.apply(kernel, solid, { ...definition.createDefault(), ...candidate }, warningsHe, {});
+      fallback.dispose();
+      current = next;
+      applied.push(index);
+    } catch (err) {
+      current.dispose();
+      current = fallback;
+      skipped.push(refusalInfo(err, index));
     }
-  } catch (err) {
-    solid.dispose();
-    return refusalResult(err);
   }
-  if (result.status() !== "NoError" || result.isEmpty()) {
-    result.dispose();
-    return refusalResult(new Error("התוצאה אינה גוף תקין."));
+  if (applied.length === 0) {
+    current.dispose();
+    return { ok: false, ...(skipped[0] ?? refusalInfo(new Error("לא נבחרה פעולה."), 0)) };
   }
   const out: MechCheckResult = {
     ok: true,
     volumeBeforeMm3: volumeBefore,
-    volumeAfterMm3: result.volumeMm3(),
-    trianglesAfter: result.numTriangles(),
+    volumeAfterMm3: current.volumeMm3(),
+    trianglesAfter: current.numTriangles(),
     warningsHe,
     notesHe,
+    applied,
+    skipped,
   };
-  result.dispose();
+  current.dispose();
   return out;
 }
 
 export const operationsJobHandlers: GeometryJobHandlers<OperationsGeometryJobMap> = {
-  mechCheck: async ({ mesh, document, meshes, layerId, candidate }, ctx) => {
+  mechCheck: async ({ mesh, document, meshes, layerId, candidates }, ctx) => {
     ctx.onProgress(0.1, "מכין את הגוף");
     const kernel = await getGeometryKernel();
     let body = mesh;
@@ -134,15 +182,15 @@ export const operationsJobHandlers: GeometryJobHandlers<OperationsGeometryJobMap
       const built = await buildDocument(document, { useLayerCache: false, throwIfCancelled: ctx.throwIfCancelled });
       body = built.parts.find((part) => part.primaryLayerId === layerId)?.localMesh ?? null;
     }
-    if (!body) return refusalResult(new Error("לשכבה שנבחרה אין גוף לעבוד עליו."));
+    if (!body) return { ok: false, ...refusalInfo(new Error("לשכבה שנבחרה אין גוף לעבוד עליו."), 0) };
     ctx.throwIfCancelled();
     const { solid, status } = kernel.fromMeshData(body);
     if (status !== "NoError" || solid.isEmpty()) {
       solid.dispose();
-      return refusalResult(new Error(`הרשת אינה תקינה (${status}). הפעילו ״תיקון רשת״ תחילה.`));
+      return { ok: false, ...refusalInfo(new Error(`הרשת אינה תקינה (${status}). הפעילו ״תיקון רשת״ תחילה.`), 0) };
     }
     ctx.onProgress(0.4, "מחשב את ההצעה");
-    const result = await checkMechCandidate(solid, candidate);
+    const result = await checkMechCandidates(solid, candidates);
     ctx.onProgress(1, "הושלם");
     return result;
   },

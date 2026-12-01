@@ -22,11 +22,19 @@ export function ProposalCard(props: {
   onFix?: (patch: Record<string, number | string>) => void;
   /** Extra rows of the before / after table. */
   extraRows?: (result: MechAccepted) => { labelHe: string; before: string; after: string }[];
+  /** Names one of several candidates in a message, e.g. "בקצה" -> "בקצה 3". */
+  itemNounHe?: string;
+  /** Test id of the first fix button of a refusal (default: derived). */
+  fixTestId?: string;
   /** Shown under the result, e.g. "add another one". */
   afterDone?: ReactNode;
 }) {
   const { prefix, feature } = props;
   const { phase } = feature;
+  const named = <T extends { whatHe: string; index?: number }>(refusal: T): T =>
+    props.itemNounHe && refusal.index !== undefined
+      ? { ...refusal, whatHe: refusal.whatHe.replace(/\.$/, ` ${props.itemNounHe} ${refusal.index + 1}.`) }
+      : refusal;
   const doneRef = useRef<HTMLDivElement>(null);
   const done = phase.kind === "done";
   // Move focus to the result so a screen reader announces it.
@@ -41,7 +49,19 @@ export function ProposalCard(props: {
           ההגדרות השתנו. הציגו הצעה מחדש.
         </p>
       )}
-      {phase.kind === "refused" && <RefusalNotice testId={`${prefix}-refused`} refusal={phase.refusal} onFix={props.onFix} />}
+      {phase.kind === "refused" && (
+        <RefusalNotice testId={`${prefix}-refused`} fixTestId={props.fixTestId} refusal={named(phase.refusal)} onFix={props.onFix} />
+      )}
+      {phase.kind === "proposal" &&
+        phase.result.skipped.map((skipped) => (
+          <RefusalNotice
+            key={skipped.index}
+            testId={`${prefix}-skipped-${skipped.index}`}
+            fixTestId={props.fixTestId}
+            refusal={named(skipped)}
+            onFix={props.onFix}
+          />
+        ))}
       {phase.kind === "proposal" && (
         <div className="flex flex-col gap-2 rounded-md border border-blue-200 bg-blue-50/60 p-2" data-testid={`${prefix}-proposal`}>
           <BeforeAfterTable

@@ -33,15 +33,15 @@ export type MechAccepted = Extract<MechCheckResult, { ok: true }>;
 export type MechPhase =
   | { kind: "setup"; changed: boolean }
   | { kind: "working" }
-  | { kind: "proposal"; candidate: MechCandidate; result: MechAccepted }
-  | { kind: "refused"; refusal: RefusalView }
+  | { kind: "proposal"; candidates: MechCandidate[]; result: MechAccepted }
+  | { kind: "refused"; refusal: RefusalView & { index?: number } }
   | { kind: "done"; messageHe: string };
 
 export interface MechFeature {
   phase: MechPhase;
-  /** Run the candidate on the body and show the proposal or the refusal. */
-  preview: (candidate: MechCandidate) => Promise<void>;
-  /** Append the previewed modifier to the layer. */
+  /** Run the candidate(s) on the body and show the proposal or the refusal. */
+  preview: (candidate: MechCandidate | MechCandidate[]) => Promise<void>;
+  /** Append the previewed modifiers that were accepted to the layer. */
   apply: (labelHe: string, doneHe: (result: MechAccepted) => string) => void;
   /** Back to the settings, e.g. after "discard proposal". */
   discard: () => void;
@@ -86,7 +86,8 @@ export function useMechFeature(context: {
   const [phase, setPhase] = useState<MechPhase>({ kind: "setup", changed: false });
 
   const preview = useCallback(
-    async (candidate: MechCandidate) => {
+    async (candidate: MechCandidate | MechCandidate[]) => {
+      const candidates = Array.isArray(candidate) ? candidate : [candidate];
       setPhase({ kind: "working" });
       try {
         const { layer, part } = target;
@@ -101,7 +102,7 @@ export function useMechFeature(context: {
             document: own ? null : { ...document, layers: [{ ...layer, parentId: null } as DesignLayer] },
             meshes: sync.meshes,
             layerId: layer.id,
-            candidate,
+            candidates,
           },
           "מחשב הצעה",
           // The part's mesh is live in the viewport: clone it, never transfer.
@@ -110,7 +111,7 @@ export function useMechFeature(context: {
         if (!result) {
           setPhase({ kind: "setup", changed: false });
         } else if (result.ok) {
-          setPhase({ kind: "proposal", candidate, result });
+          setPhase({ kind: "proposal", candidates: result.applied.map((index) => candidates[index]), result });
         } else {
           setPhase({ kind: "refused", refusal: result });
         }
@@ -127,8 +128,8 @@ export function useMechFeature(context: {
   const apply = useCallback(
     (labelHe: string, doneHe: (result: MechAccepted) => string) => {
       if (phase.kind !== "proposal") return;
-      const modifier = { ...phase.candidate, id: newId("mod"), enabled: true } as unknown as Modifier;
-      const modifiers = [...(target.layer.modifiers ?? []), modifier];
+      const added = phase.candidates.map((candidate) => ({ ...candidate, id: newId("mod"), enabled: true }) as unknown as Modifier);
+      const modifiers = [...(target.layer.modifiers ?? []), ...added];
       dispatch({ type: "layer/update", layerId: target.layer.id, patch: { modifiers } as Partial<DesignLayer>, labelHe });
       setPhase({ kind: "done", messageHe: doneHe(phase.result) });
     },

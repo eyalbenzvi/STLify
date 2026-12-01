@@ -19,11 +19,12 @@ import type { UseGeometryJobs } from "@/hooks/useGeometryJobs";
 import { describeModifier, MODIFIER_NAMES_HE, type Modifier } from "@/lib/geometry/modifiers";
 import { useEditor } from "../store";
 import { useIsDesktop } from "./fields";
+import { ChamferTool } from "./ChamferTool";
 import { HoleTool } from "./HoleTool";
 import { ShellTool } from "./ShellTool";
 import type { MechToolProps } from "./toolProps";
 
-type MechToolId = "hole" | "shell";
+type MechToolId = "hole" | "shell" | "chamfer";
 
 interface ToolEntry {
   id: MechToolId;
@@ -37,10 +38,11 @@ interface ToolEntry {
 const TOOLS: ToolEntry[] = [
   { id: "hole", labelHe: "חור", titleHe: "אשף חורים: עובר, שקע, קונוס, תותב חום", needsBody: true, component: HoleTool },
   { id: "shell", labelHe: "קליפה", titleHe: "קליפה פתוחה: חלול עם פתח בפאה אחת", needsBody: true, component: ShellTool },
+  { id: "chamfer", labelHe: "שיפוע קצה", titleHe: "שיפוע קצוות (Chamfer)", needsBody: true, component: ChamferTool },
 ];
 
 /** Modifier kinds this panel lists as "design operations" of the layer. */
-const MECH_KINDS = new Set<string>(["holeWizard", "edgeChamfer", "rib", "shell"]);
+const MECH_KINDS = new Set<string>(["holeWizard", "edgeChamfer", "rib", "shell", "fillet"]);
 
 export interface MechanicalDesignPanelProps {
   parts: BuiltPart[];

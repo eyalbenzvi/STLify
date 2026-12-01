@@ -5,11 +5,12 @@
  * import cycles. Only this area's owner edits this file.
  */
 
-import { holeWizardModifierKind } from "../../operations/mechKinds";
+import { edgeChamferModifierKind, holeWizardModifierKind } from "../../operations/mechKinds";
 import type { RegisteredLayerKind, RegisteredModifierKind } from "../define";
 
 export const operationLayerKinds: RegisteredLayerKind[] = [];
 
 export const operationModifierKinds: RegisteredModifierKind[] = [
   holeWizardModifierKind,
+  edgeChamferModifierKind,
 ];

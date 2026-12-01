@@ -14,6 +14,7 @@
 
 import type { GeometryKernel, Solid } from "../kernel";
 import { defineModifierKind } from "../registry/define";
+import { chamferEdge } from "./chamferEdges";
 import {
   drillHoleConsuming,
   HOLE_TYPES,
@@ -43,9 +44,22 @@ export interface HoleWizardParams {
   v: number;
 }
 
+/** A chamfer on one picked edge; several edges are several modifiers. */
+export interface EdgeChamferParams {
+  kind: "edgeChamfer";
+  distanceMm: number;
+  px: number;
+  py: number;
+  pz: number;
+  nx: number;
+  ny: number;
+  nz: number;
+}
+
 declare module "@/lib/geometry/modifiers" {
   interface ExtensionModifierMap {
     holeWizard: HoleWizardParams;
+    edgeChamfer: EdgeChamferParams;
   }
 }
 
@@ -113,4 +127,18 @@ export const holeWizardModifierKind = defineModifierKind<"holeWizard">({
     warningsHe.push(...outcome.warningsHe);
     return outcome.solid;
   },
+});
+
+export const edgeChamferModifierKind = defineModifierKind<"edgeChamfer">({
+  kind: "edgeChamfer",
+  nameHe: "שיפוע קצה",
+  createDefault: () => ({ kind: "edgeChamfer", distanceMm: 1, px: 0, py: 0, pz: 0, nx: 0, ny: 0, nz: 0 }),
+  describe: (modifier) => `${modifier.distanceMm} מ״מ, קצה נבחר`,
+  apply: (kernel: GeometryKernel, solid: Solid, modifier) =>
+    chamferEdge(
+      kernel,
+      solid,
+      { point: { x: modifier.px, y: modifier.py, z: modifier.pz }, normal: { x: modifier.nx, y: modifier.ny, z: modifier.nz } },
+      modifier.distanceMm
+    ).solid,
 });
