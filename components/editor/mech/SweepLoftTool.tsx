@@ -88,11 +88,15 @@ function OutcomeView({ prefix, outcome }: { prefix: string; outcome: Outcome }) 
   return null;
 }
 
-function NeedSketches({ prefix }: { prefix: string }) {
+function NeedSketches({ prefix, document }: { prefix: string; document: DesignDocument }) {
+  const dimensioned = document.layers.filter((layer) => (layer as { type: string }).type === "csketch").length;
   return (
-    <p className="text-xs text-slate-500" data-testid={`${prefix}-need-sketches`}>
-      דרושות שתי סקיצות בעיצוב. הוסיפו אותן במקטע ״יצירה״ ← ״סקיצה״.
-    </p>
+    <div className="flex flex-col gap-1 text-xs text-slate-500" data-testid={`${prefix}-need-sketches`}>
+      <p>דרושות שתי סקיצות חופשיות בעיצוב. הוסיפו אותן במקטע ״יצירה״ ← ״סקיצה״.</p>
+      <p data-testid={`${prefix}-not-dimensioned`} className={dimensioned > 0 ? "text-amber-800" : undefined}>
+        הכלי הזה עדיין אינו קורא ״סקיצה במידות״{dimensioned > 0 ? ` (יש בעיצוב ${dimensioned})` : ""}: ממנה יוצרים גוף ב״הוצאה מסקיצה״ או ב״סיבוב סקיצה״.
+      </p>
+    </div>
   );
 }
 
@@ -102,14 +106,14 @@ export function SweepTool(props: SketchToolProps) {
   const [pathId, setPathId] = useState("");
   const profile = sketches.find((layer) => layer.id === profileId) ?? sketches[0];
   const path = sketches.find((layer) => layer.id === pathId) ?? sketches[1];
-  if (sketches.length < 2 || !profile || !path) return <NeedSketches prefix="editor-sweep" />;
+  if (sketches.length < 2 || !profile || !path) return <NeedSketches prefix="editor-sweep" document={props.document} />;
   const options = sketches.map((layer, index) => ({ value: layer.id, label: `${index + 1}. ${layer.name}` }));
   return (
     <div className="flex flex-col gap-2" data-testid="editor-sweep">
       <MechSelect label="פרופיל" testId="editor-sweep-profile" value={profile.id} options={options} onChange={(id) => { setProfileId(id); setOutcome({ kind: "idle" }); }} />
       <MechSelect label="מסלול" testId="editor-sweep-path" value={path.id} options={options} onChange={(id) => { setPathId(id); setOutcome({ kind: "idle" }); }} />
       <p className="text-[11px] leading-snug text-slate-400">
-        המסלול: סקיצה עם צורה אחת (קו שבור, מלבן, מעגל או מצולע), במישור שלה. ראשית הסקיצה של הפרופיל רוכבת על המסלול: ציר X של הפרופיל במישור המסלול, וציר Y ניצב לו. הגוף נשמר כצילום של הסקיצות; אחרי שינוי בהן יוצרים אותו מחדש.
+        רק סקיצות חופשיות (״סקיצה״ במקטע ״יצירה״), לא ״סקיצה במידות״. המסלול: סקיצה עם צורה אחת (קו שבור, מלבן, מעגל או מצולע), במישור שלה. ראשית הסקיצה של הפרופיל רוכבת על המסלול: ציר X של הפרופיל במישור המסלול, וציר Y ניצב לו. הגוף נשמר כצילום של הסקיצות ואינו מתעדכן כשהן משתנות: אחרי שינוי בסקיצה מוחקים את הגוף ויוצרים אותו מחדש.
       </p>
       <OutcomeView prefix="editor-sweep" outcome={outcome} />
       <div>
@@ -123,7 +127,7 @@ export function SweepTool(props: SketchToolProps) {
               () => jobs.run("sketchSolid", { kind: "sweep", profile: profile.entities, path: path.entities }, "בונה גוף לאורך מסלול"),
               path,
               [profile, path],
-              (result) => `הגוף נוצר: אורך מסלול ${result.lengthMm.toFixed(1)} מ״מ, נפח ${cm3(result.volumeMm3)}. הסקיצות הוסתרו.`
+              (result) => `הגוף נוצר: אורך מסלול ${result.lengthMm.toFixed(1)} מ״מ, נפח ${cm3(result.volumeMm3)}. הסקיצות הוסתרו. הגוף הוא צילום שלהן: שינוי בסקיצה לא יעדכן אותו.`
             )
           }
         >
@@ -140,14 +144,14 @@ export function LoftTool(props: SketchToolProps) {
   const [bId, setBId] = useState("");
   const a = sketches.find((layer) => layer.id === aId) ?? sketches[0];
   const b = sketches.find((layer) => layer.id === bId) ?? sketches[1];
-  if (sketches.length < 2 || !a || !b) return <NeedSketches prefix="editor-loft" />;
+  if (sketches.length < 2 || !a || !b) return <NeedSketches prefix="editor-loft" document={props.document} />;
   const options = sketches.map((layer, index) => ({ value: layer.id, label: `${index + 1}. ${layer.name}` }));
   return (
     <div className="flex flex-col gap-2" data-testid="editor-loft">
       <MechSelect label="פרופיל ראשון" testId="editor-loft-a" value={a.id} options={options} onChange={(id) => { setAId(id); setOutcome({ kind: "idle" }); }} />
       <MechSelect label="פרופיל שני" testId="editor-loft-b" value={b.id} options={options} onChange={(id) => { setBId(id); setOutcome({ kind: "idle" }); }} />
       <p className="text-[11px] leading-snug text-slate-400">
-        שתי סקיצות סגורות על מישורים מקבילים (למשל אותה סקיצה בגובה Z אחר). הגוף נשמר כצילום של הסקיצות; אחרי שינוי בהן יוצרים אותו מחדש.
+        שתי סקיצות סגורות על מישורים מקבילים (למשל אותה סקיצה בגובה Z אחר). הגוף נשמר כצילום של הסקיצות ואינו מתעדכן כשהן משתנות: אחרי שינוי בסקיצה מוחקים את הגוף ויוצרים אותו מחדש.
       </p>
       <OutcomeView prefix="editor-loft" outcome={outcome} />
       <div>
@@ -163,7 +167,7 @@ export function LoftTool(props: SketchToolProps) {
               () => jobs.run("sketchSolid", { kind: "loft", a: a.entities, b: b.entities, relative: relative.toArray() as number[] }, "בונה מעבר בין פרופילים"),
               a,
               [a, b],
-              (result) => `הגוף נוצר: גובה ${result.lengthMm.toFixed(1)} מ״מ, נפח ${cm3(result.volumeMm3)}. הסקיצות הוסתרו.`
+              (result) => `הגוף נוצר: גובה ${result.lengthMm.toFixed(1)} מ״מ, נפח ${cm3(result.volumeMm3)}. הסקיצות הוסתרו. הגוף הוא צילום שלהן: שינוי בסקיצה לא יעדכן אותו.`
             );
           }}
         >

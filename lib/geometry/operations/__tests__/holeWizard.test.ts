@@ -171,6 +171,26 @@ describe("hole wizard: geometry", () => {
 });
 
 describe("hole wizard: refusals", () => {
+  it("refuses a counterbore deeper than the plate, and warns when the seat is thin", async () => {
+    const kernel = await getGeometryKernel();
+    const before = liveSolidCount();
+    // M4 counterbore is 4.4 mm deep: a 4 mm plate has no seat left at all.
+    const thin = { point: { x: 0, y: 0, z: 2 }, normal: { x: 0, y: 0, z: 1 }, u: 0, v: 0 };
+    expect(refusalCode(() => drillHoleConsuming(kernel, kernel.box(40, 40, 4, true), spec({ holeType: "counterbore", depthMm: 0 }), thin))).toBe(
+      "hole/no-seat"
+    );
+    expect(liveSolidCount()).toBe(before);
+    // A 5 mm plate leaves 0.6 mm under the head: built, with a warning.
+    const five = { ...thin, point: { x: 0, y: 0, z: 2.5 } };
+    const outcome = drillHoleConsuming(kernel, kernel.box(40, 40, 5, true), spec({ holeType: "counterbore", depthMm: 0 }), five);
+    expect(outcome.warningsHe.join(" ")).toContain("0.6");
+    outcome.solid.dispose();
+    // A thick plate: no warning.
+    const thick = drillHoleConsuming(kernel, kernel.box(40, 40, 20, true), spec({ holeType: "counterbore", depthMm: 0 }), TOP);
+    expect(thick.warningsHe).toEqual([]);
+    thick.solid.dispose();
+  });
+
   it("fails when the picked point is no longer on the body", async () => {
     const kernel = await getGeometryKernel();
     const before = liveSolidCount();
