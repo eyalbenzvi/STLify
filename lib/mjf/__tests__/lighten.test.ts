@@ -49,6 +49,9 @@ describe("lightenPart", () => {
   it("refuses a part too thin to hollow, in Hebrew", async () => {
     const kernel = await getGeometryKernel();
     expect(() => lightenPart(kernel, boxMesh(40, 40, 4), { shellMm: 3, lattice: null })).toThrow(LightenError);
+    // A result nothing downstream can process is refused, not handed back.
+    expect(() => lightenPart(kernel, boxMesh(40, 40, 40), { shellMm: 2.5, lattice: null, maxResultTriangles: 500 })).toThrow(/מיליון משולשים/);
+    expect(() => lightenPart(kernel, boxMesh(40, 40, 40), { shellMm: 2.5, lattice: { kind: "gyroid", cellMm: 10, wallMm: 1 }, maxResultTriangles: 500 })).toThrow(/השריג לא נוצר.*גודל התא/);
     expect(() => lightenPart(kernel, boxMesh(40, 40, 4), { shellMm: 3, lattice: null })).toThrow(/דק מדי/);
   });
 });

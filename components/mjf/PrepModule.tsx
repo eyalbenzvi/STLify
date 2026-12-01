@@ -271,10 +271,10 @@ export function PrepModule() {
       const r = await run("בודק את החלק", (o) =>
         runMjfJob("check", { mesh: target, machineId: machine.id, materialId: material_, rules: designRulesFor(material_, ruleEditsRef.current[material_]) }, o)
       );
-      if (r) {
-        setReport(r);
-        reportRef.current = r;
-      }
+      // A check that failed or was cancelled leaves NO report: the numbers of
+      // the previous shape (or material) must not stand in for this one.
+      setReport(r);
+      reportRef.current = r;
       setFocus(null);
       return r;
     },
@@ -478,7 +478,12 @@ export function PrepModule() {
       setHistory((h) => (options.replaceLast ? [...h.slice(0, -1), entry] : [...h, entry]));
       // The note is written AFTER the re-check, so it can only claim what
       // the new geometry actually shows.
-      if (note) {
+      if (!r) {
+        setMessage({
+          tone: "error",
+          text: `״${labelHe}״ בוצע, אבל בדיקת החלק שאחריו לא הושלמה, ולכן אין נתונים על החלק החדש (משקל, אבקה כלואה, דפנות). בדקו שוב בשלב ״בדיקה״, או בטלו את הפעולה האחרונה.`,
+        });
+      } else if (note) {
         const said = note(r);
         // An operation may succeed at what it was asked and still leave the
         // part worse somewhere else (a lattice strand below the minimum
@@ -1553,7 +1558,7 @@ export function PrepModule() {
             />
           </>
         ) : (
-          <span className="text-slate-400">טענו חלק כדי לראות משקל, נפח ומצב</span>
+          <span className="text-slate-400">{!mesh ? "טענו חלק כדי לראות משקל, נפח ומצב" : busy ? "בודק את החלק…" : "בדיקת החלק לא הושלמה: אין משקל, נפח ומצב. בדקו שוב בשלב ״בדיקה״."}</span>
         )
       }
     />

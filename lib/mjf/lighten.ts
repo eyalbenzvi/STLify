@@ -56,7 +56,17 @@ export interface LightenSettings {
   } | null;
   /** Voxel budget for the erosion field. */
   maxVoxels?: number;
+  /** Largest result accepted, in triangles (default `MAX_RESULT_TRIANGLES`). */
+  maxResultTriangles?: number;
 }
+
+/**
+ * Largest lightened part that is handed back, in triangles. A honeycomb in a
+ * 200 × 300 mm plate comes out at 6.4 million: the re-check runs out of
+ * memory on it, the STL is 320 MB, and nothing downstream can nest it. The
+ * biggest result seen to work end to end is about 1.8 million.
+ */
+export const MAX_RESULT_TRIANGLES = 2_500_000;
 
 export interface LightenOutcome {
   mesh: MeshData;
@@ -325,6 +335,16 @@ export function lightenPart(kernel: GeometryKernel, mesh: MeshData, settings: Li
         throw new LightenError("הריקון נכשל בחישוב הגאומטרי. נסו ערכים אחרים.");
       }
       const out = result.toMeshData();
+      const triangles = out.indices.length / 3;
+      const limit = settings.maxResultTriangles ?? MAX_RESULT_TRIANGLES;
+      if (triangles > limit) {
+        const millions = (v: number): string => (v / 1_000_000).toFixed(1);
+        throw new LightenError(
+          lattice
+            ? `השריג לא נוצר: התוצאה היא ${millions(triangles)} מיליון משולשים, יותר מ-${millions(limit)} מיליון שהבדיקה, הקינון ותוכנת המכונה מסוגלים לעבד. הגדילו את גודל התא (עכשיו ${lattice.cellMm} מ״מ) או את דופן התא, או בחרו ריקון בלי שריג.`
+            : `החלק לא רוקן: התוצאה היא ${millions(triangles)} מיליון משולשים, יותר מ-${millions(limit)} מיליון שהבדיקה, הקינון ותוכנת המכונה מסוגלים לעבד. הגדילו את עובי הדופן.`
+        );
+      }
       if (lattice?.kind === "honeycomb") {
         // The lattice must hang together with the shell: no loose islands.
         const was = shellsOf(mesh), now = shellsOf(out);

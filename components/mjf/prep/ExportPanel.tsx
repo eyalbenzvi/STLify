@@ -89,6 +89,14 @@ export function ExportPanel(props: ExportPanelProps) {
   return (
     <div className="flex flex-col gap-3">
       {status}
+      {!report && (
+        <Notice tone="warn" testId="prep-export-unchecked">
+          בדיקת החלק לא הושלמה, ולכן אין כאן משקל ומצב עדכניים.{" "}
+          <button type="button" className="font-bold underline" onClick={onSeeProblems}>
+            עבור לבדיקה
+          </button>
+        </Notice>
+      )}
       {report && !report.printable && (
         <Notice tone="error">
           {report.errorCount === 1 ? "נשארה בעיה חוסמת אחת" : `נשארו ${report.errorCount} בעיות חוסמות`}. אפשר להוריד את הקובץ, אבל הוא אינו מוכן להדפסה.{" "}
@@ -109,12 +117,12 @@ export function ExportPanel(props: ExportPanelProps) {
           <tr>
             <td className="border border-slate-200 px-2 py-1.5">משקל</td>
             <td className="border border-slate-200 px-2 py-1.5">{g1(beforeGrams)} ג׳</td>
-            <td className="border border-slate-200 px-2 py-1.5 font-bold">{g1(afterGrams)} ג׳</td>
+            <td className="border border-slate-200 px-2 py-1.5 font-bold">{report ? `${g1(afterGrams)} ג׳` : "—"}</td>
           </tr>
           <tr>
             <td className="border border-slate-200 px-2 py-1.5">חיסכון</td>
             <td className="border border-slate-200 px-2 py-1.5">—</td>
-            <td className="border border-slate-200 px-2 py-1.5">{beforeGrams > 0 ? `${(((beforeGrams - afterGrams) / beforeGrams) * 100).toFixed(0)}%` : "—"}</td>
+            <td className="border border-slate-200 px-2 py-1.5">{report && beforeGrams > 0 ? `${(((beforeGrams - afterGrams) / beforeGrams) * 100).toFixed(0)}%` : "—"}</td>
           </tr>
           <tr>
             <td className="border border-slate-200 px-2 py-1.5">מה נעשה</td>
