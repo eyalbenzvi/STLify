@@ -112,7 +112,7 @@ describe("cut with connectors (F-12)", () => {
       if (r.refusedHe) expect(r.pieces, name).toHaveLength(0);
       else {
         expect(Math.abs(r.volumeHalvesMm3 - r.volumeOriginalMm3) / r.volumeOriginalMm3, name).toBeLessThan(0.005);
-        expect(r.pinCount, name).toBeGreaterThanOrEqual(r.islands);
+        expect(r.pinCount, name).toBeGreaterThanOrEqual(2);
       }
     }
   });

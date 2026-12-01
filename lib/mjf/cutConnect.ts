@@ -301,19 +301,27 @@ export function cutWithConnectors(kernel: GeometryKernel, mesh: MeshData, settin
   if (settings.connector !== "none") {
     const margin = d / 2 + D.edgeBeyondRadiusMm;
     const want = Math.max(2, settings.pinCount || 2);
+    let narrow = 0, widestNarrow = 0;
     for (const island of islands) {
       const placed = placePins(island, want, margin, d + 2 * D.edgeBeyondRadiusMm);
       if (placed.points.length === 0) {
-        disposeAll(above, below);
-        return refuse(
-          `הפין (Ø${d}) קרוב מדי לדופן. נדרשים ${margin.toFixed(1)} מ״מ מהשפה (רדיוס + ${D.edgeBeyondRadiusMm}), ובמקום הרחב ביותר של ${islands.length > 1 ? "אחד מאזורי החתך" : "החתך"} יש ${placed.widestMm.toFixed(1)}. ` +
-            (d > D.minPinDiameterMm ? `הקטינו את הפין ל-${D.minPinDiameterMm} מ״מ, הזיזו את המישור, או בחרו ״בלי חיבור״.` : "הזיזו את המישור למקום רחב יותר, או בחרו ״בלי חיבור״."),
-          { islands: islands.length, volumeOriginalMm3: volumeOriginal, volumeHalvesMm3: volumeHalves }
-        );
-      }
-      if (placed.points.length === 1) warningsHe.push(`אזור חתך אחד צר (${(placed.widestMm * 2).toFixed(0)} מ״מ במקום הרחב): יש בו מקום לפין אחד בלבד, והחלקים יוכלו להסתובב סביבו. הזיזו את המישור.`);
+        narrow++;
+        widestNarrow = Math.max(widestNarrow, placed.widestMm);
+      } else if (placed.points.length === 1) warningsHe.push(`אזור חתך אחד צר (${(placed.widestMm * 2).toFixed(0)} מ״מ במקום הרחב): יש בו מקום לפין אחד בלבד.`);
       pins.push(...placed.points);
     }
+    // Two pins somewhere on the joint fix position and rotation; an island
+    // too narrow for any pin is then held by its neighbours. Fewer than two
+    // pins in all is not a located joint.
+    if (pins.length < 2) {
+      disposeAll(above, below);
+      return refuse(
+        `הפין (Ø${d}) קרוב מדי לדופן. נדרשים ${margin.toFixed(1)} מ״מ מהשפה (רדיוס + ${D.edgeBeyondRadiusMm}), ובמקום הרחב ביותר של החתך יש ${widestNarrow.toFixed(1)}${pins.length === 1 ? ", ובשאר החתך יש מקום לפין אחד בלבד (החלקים יוכלו להסתובב סביבו)" : ""}. ` +
+          (d > D.minPinDiameterMm ? `הקטינו את הפין ל-${D.minPinDiameterMm} מ״מ, הזיזו את המישור, או בחרו ״בלי חיבור״.` : "הזיזו את המישור למקום רחב יותר, או בחרו ״בלי חיבור״."),
+        { islands: islands.length, volumeOriginalMm3: volumeOriginal, volumeHalvesMm3: volumeHalves }
+      );
+    }
+    if (narrow > 0) warningsHe.push(`${narrow === 1 ? "אזור חתך אחד צר" : `${narrow} אזורי חתך צרים`} מדי לפין (${(widestNarrow * 2).toFixed(1)} מ״מ במקום הרחב) ונשאר בלי חיבור משלו; הפינים שבאזורים האחרים מיישרים את ההרכבה.`);
     // There must be material for the pin's root and beyond the hole's floor.
     const aboveMesh = above.toMeshData(), belowMesh = below.toMeshData();
     const up = new MeshBvh(aboveMesh), down = new MeshBvh(belowMesh);

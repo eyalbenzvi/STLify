@@ -14,6 +14,7 @@ import { repairMesh, type RepairStageReport } from "@/lib/geometry/repair/diagno
 import { previewRegions, runStrengthAnalysis, type RegionPreview, type StrengthResult, type StrengthScenario } from "@/lib/strength";
 import { voxelizeMesh } from "@/lib/voxel/voxelize";
 import { checkPart, type HoleRef, type PartReport } from "../checks";
+import { cutWithConnectors, suggestCut, type CutResult, type CutSettings } from "../cutConnect";
 import {
   LabelError,
   applyLabel,
@@ -70,6 +71,10 @@ export interface PrepJobMap {
   };
   /** F-03: a PROPOSAL for a new surface around the mesh. Never applied here. */
   shrinkWrap: { input: { mesh: MeshData; voxelMm: number }; output: ShrinkWrapResult };
+  /** F-12: where to cut so both halves fit the chamber. */
+  cutSuggest: { input: { mesh: MeshData; chamberMm: { x: number; y: number; z: number } }; output: ReturnType<typeof suggestCut> };
+  /** F-12: the two halves with their connectors, as a proposal. */
+  cutPreview: { input: { mesh: MeshData; settings: CutSettings }; output: CutResult };
   /** F-02: faces a label of this size could go on, best first. */
   labelFaces: { input: { mesh: MeshData; chars: number; style: LabelStyle; banned: string[] }; output: LabelFaceCandidate[] };
   /**
@@ -168,6 +173,18 @@ export const prepHandlers: MjfJobHandlers<PrepJobMap> = {
         if (ctx.isCancelled()) throw new MjfJobCancelled();
       },
     });
+  },
+
+  async cutSuggest(input, ctx) {
+    ctx.onProgress(0.3, "מחפש מקום לחיתוך");
+    return suggestCut(input.mesh, input.chamberMm);
+  },
+
+  async cutPreview(input, ctx) {
+    ctx.onProgress(0.1, "טוען את ליבת הגאומטריה");
+    const kernel = await getGeometryKernel();
+    ctx.onProgress(0.4, "חותך ובונה חיבורים");
+    return cutWithConnectors(kernel, input.mesh, input.settings);
   },
 
   async labelFaces(input, ctx) {

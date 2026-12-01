@@ -60,6 +60,7 @@ import {
   type StepDef,
 } from "./ModuleShell";
 import { CameraFocus } from "./prep/CameraFocus";
+import { CutCard } from "./prep/CutCard";
 import { DrainCard } from "./prep/DrainCard";
 import { CostEstimateCard, ExportPanel } from "./prep/ExportPanel";
 import { FindingsList } from "./prep/FindingsList";
@@ -141,6 +142,7 @@ export function PrepModule() {
   const [labelBans, setLabelBans] = useState<string[]>([]);
   const [labelField, setLabelField] = useState<LabelPlacement | null>(null);
   /** A card waiting for one click on the part. */
+  const [cutOpen, setCutOpen] = useState(false);
   const [pickRequest, setPickRequest] = useState<{ handler: (point: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }) => void } | null>(null);
   /** Where the camera was last sent (a finding's occurrence). */
   const [focus, setFocus] = useState<{ point: { x: number; y: number; z: number }; key: number } | null>(null);
@@ -199,6 +201,7 @@ export function PrepModule() {
     setPicking(false);
     setPreview(null);
     setPickRequest(null);
+    if (next !== "improve") setCutOpen(false);
     if (next !== "check") setRepairOpen(false);
     if (next !== "strength" && (overlay === "stress" || overlay === "regions")) setOverlay("none");
   };
@@ -920,7 +923,12 @@ export function PrepModule() {
       void rotateBy(f.fixRotation, "סיבוב נגד מדרגות שכבה", "החלק סובב. בטבלת הקינון בחרו ״סיבוב אופקי בלבד״ או ״נעול״ כדי שהכיוון הזה יישמר.");
     else if (f.fix === "cleanMesh") void cleanMesh();
     else if (f.fix === "enlargeHoles" || f.fix === "unionBodies") void ruleFix(f.fix, f);
-    else if (f.fix === "split") void toPieces("chamber");
+    else if (f.fix === "split") {
+      // The cut is a proposal with connectors, made in the improve step.
+      setStep("improve");
+      setCutOpen(true);
+      setMessage({ tone: "info", text: "בכרטיס ״חיתוך לחלקים״ לחצו ״הצע מקום שנכנס לתא״, בדקו את ההצעה והחילו." });
+    }
     else if (f.fix === "separate") void toPieces("bodies");
     else setStep("improve");
   };
@@ -1188,6 +1196,46 @@ export function PrepModule() {
           onPreview={() => void previewDrain()}
           onEditHole={editHole}
           onDrill={() => void (drainBase !== null ? drillHoles(holeSpecs) : drain())}
+        />
+
+        <CutCard
+          mesh={mesh}
+          chamberMm={report?.usableChamberMm ?? machine.buildVolumeMm}
+          busy={busy}
+          open={cutOpen}
+          onOpenChange={setCutOpen}
+          onPreview={setPreview}
+          onSuggest={async () => (mesh ? run("מחפש מקום לחיתוך", (o) => runMjfJob("cutSuggest", { mesh, chamberMm: report?.usableChamberMm ?? machine.buildVolumeMm }, o)) : null)}
+          onBuild={async (settings) => (mesh ? run("חותך ובונה חיבורים", (o) => runMjfJob("cutPreview", { mesh, settings }, o)) : null)}
+          onApply={async (result, sign, summaryHe) => {
+            const base = (name || "part.stl").replace(/\.stl$/i, "");
+            const saved = await storeGet<{ pool: PoolPart[] }>(NEST_POOL_KEY);
+            // The pieces take the place of the row the part came from, if any.
+            const kept = (saved?.pool ?? []).filter((p) => p.id !== origin?.partId);
+            const geometryApproval = `שונה: ${summaryHe} אושר ע״י ${sign.initials}, אסמכתה ${sign.reference}`;
+            const rows = result.pieces.map((piece) => ({
+              id: newId(),
+              name: `${base}-${piece.nameSuffix}.stl`,
+              rawMesh: toMillimetres(piece.mesh, "mm"),
+              unit: "mm" as const,
+              unitGuessed: false,
+              quantity: piece.quantity,
+              mandatory: false,
+              priority: 3,
+              orientation: "free" as const,
+              sameOrientation: false,
+              orderRef: "",
+              check: "pending" as const,
+              geometryApproval,
+            }));
+            const ok = await storeSet(NEST_POOL_KEY, { ...(saved ?? {}), pool: [...kept, ...rows] });
+            setPreview(null);
+            setMessage(
+              ok
+                ? { tone: "ok", text: `${result.messageHe} החלקים נוספו לרשימת הקינון בשמות ${rows.map((r) => r.name.replace(/\.stl$/, "")).join(", ")}. החלק השלם נשאר כאן כפי שהיה.`, action: "nest" }
+                : { tone: "error", text: "לא ניתן לשמור את החלקים ברשימת הקינון (האחסון המקומי חסום)." }
+            );
+          }}
         />
 
         <LabelCard
