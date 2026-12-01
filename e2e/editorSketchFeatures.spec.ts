@@ -3,28 +3,9 @@
  * to a body whose size follows its dimensions.
  */
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { readDimensions, waitForModelChange, watchForErrors } from "./helpers";
-import { clickSketch, drawPlateWithHole, openNewSketch } from "./editorSketchHelpers";
-
-/** Sketch a 40 × 20 plate with a hole and extrude it 10 mm. */
-async function buildPlate(page: Page): Promise<string> {
-  await openNewSketch(page);
-  await drawPlateWithHole(page);
-  await page.getByTestId("editor-sketch-finish").click();
-  await expect(page.getByTestId("editor-sketch-mode")).toBeHidden();
-  await page.getByTestId("editor-tool-extrude").click();
-  await expect(page.getByTestId("editor-extrude-form")).toBeVisible();
-  await page.getByTestId("editor-extrude-apply").click();
-  await expect(page.getByTestId("viewport-dimensions")).toBeVisible({ timeout: 60_000 });
-  return readDimensions(page);
-}
-
-async function setField(page: Page, testId: string, value: string): Promise<void> {
-  const field = page.getByTestId(testId);
-  await field.fill(value);
-  await field.press("Enter");
-}
+import { buildPlate, clickSketch, setField } from "./editorSketchHelpers";
 
 test.describe("extrude and the timeline", () => {
   test("extrude a dimensioned sketch, then drive the body from the timeline", async ({ page }) => {

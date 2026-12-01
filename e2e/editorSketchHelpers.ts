@@ -1,6 +1,7 @@
 /** Helpers shared by the sketch journeys: clicking in sketch coordinates. */
 
 import { expect, type Page } from "@playwright/test";
+import { readDimensions } from "./helpers";
 
 /** Client coordinates of a sketch-plane position on the sketch canvas. */
 export async function sketchPoint(page: Page, x: number, y: number): Promise<{ x: number; y: number }> {
@@ -67,4 +68,23 @@ export async function drawPlateWithHole(page: Page): Promise<void> {
   // Circle to the left edge, then to the bottom edge.
   await dimension(page, [[10, 4], [0, 15]], "10");
   await dimension(page, [[14, 4], [30, 0]], "10");
+}
+
+/** Sketch a 40 × 20 plate with a hole and extrude it 10 mm. */
+export async function buildPlate(page: Page): Promise<string> {
+  await openNewSketch(page);
+  await drawPlateWithHole(page);
+  await page.getByTestId("editor-sketch-finish").click();
+  await expect(page.getByTestId("editor-sketch-mode")).toBeHidden();
+  await page.getByTestId("editor-tool-extrude").click();
+  await expect(page.getByTestId("editor-extrude-form")).toBeVisible();
+  await page.getByTestId("editor-extrude-apply").click();
+  await expect(page.getByTestId("viewport-dimensions")).toBeVisible({ timeout: 60_000 });
+  return readDimensions(page);
+}
+
+export async function setField(page: Page, testId: string, value: string): Promise<void> {
+  const field = page.getByTestId(testId);
+  await field.fill(value);
+  await field.press("Enter");
 }
