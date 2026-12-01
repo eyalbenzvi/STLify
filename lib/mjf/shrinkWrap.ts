@@ -38,7 +38,7 @@ import type { GeometryKernel } from "@/lib/geometry/kernel";
 import { signedMeshVolume, type MeshData } from "@/lib/geometry/meshData";
 import { analyzeTopology } from "@/lib/geometry/repair/topology";
 import { distanceToSources } from "@/lib/voxel/distance";
-import { createGrid, trilinearSampler } from "@/lib/voxel/grid";
+import { createGrid, trilinearSampler, type VoxelGrid } from "@/lib/voxel/grid";
 import { fillGridFromMesh, markSurfaceVoxels } from "@/lib/voxel/voxelize";
 import { bodiesWithVoids } from "./bodies";
 import { buildAdjacency, findCircularRims } from "./features";
@@ -185,7 +185,7 @@ export async function shrinkWrap(kernel: GeometryKernel, mesh: MeshData, options
   const asked = options.voxelMm ?? SHRINK_WRAP_DEFAULTS.voxelMm;
   const h = Math.max(asked, floor);
   const topology = analyzeTopology(mesh);
-  const volumeBefore = Math.abs(signedMeshVolume(mesh));
+  let volumeBefore = Math.abs(signedMeshVolume(mesh));
   const base: ShrinkWrapResult = {
     mesh: null,
     refusedHe: null,
@@ -378,6 +378,26 @@ export async function shrinkWrap(kernel: GeometryKernel, mesh: MeshData, options
     };
   }
 
+  // The original on the same grid, filled body by body: parity over the
+  // whole file would read the region shared by two overlapping bodies as
+  // empty. Bodies that overlap are counted twice by the signed volume, so
+  // there the voxel count of their union is the honest "before".
+  let originalGrid: VoxelGrid | null = null;
+  if (base.closedListComplete) {
+    originalGrid = createGrid(nx, ny, nz, h, origin);
+    const parts = bodiesWithVoids(mesh);
+    for (const part of parts.length > 0 && parts.length <= 64 ? parts : [mesh]) fillGridFromMesh(originalGrid, part);
+    if (parts.length > 1) {
+      let count = 0;
+      for (let q = 0; q < total; q++) count += originalGrid.data[q];
+      const unionVolume = count * h ** 3;
+      if (unionVolume < volumeBefore * 0.99) {
+        volumeBefore = unionVolume;
+        result.volumeBeforeMm3 = unionVolume;
+        result.volumeBeforeReliable = false;
+      }
+    }
+  }
   if (base.volumeBeforeReliable && volumeAfter < volumeBefore * (1 - SHRINK_WRAP_DEFAULTS.maxVolumeLoss)) {
     return {
       ...result,
@@ -398,11 +418,7 @@ export async function shrinkWrap(kernel: GeometryKernel, mesh: MeshData, options
     // The original is closed, so column parity says which voxels it holds.
     // Whatever the wrap holds beyond that was ADDED: a slot, a hole or an
     // internal void that closed. Each connected lump is one entry.
-    // Filled body by body: parity over the whole file would read the region
-    // shared by two overlapping bodies as empty.
-    const original = createGrid(nx, ny, nz, h, origin);
-    const parts = bodiesWithVoids(mesh);
-    for (const part of parts.length > 0 && parts.length <= 64 ? parts : [mesh]) fillGridFromMesh(original, part);
+    const original = originalGrid as VoxelGrid;
     const added = new Uint8Array(total);
     for (let q = 0; q < total; q++) added[q] = field[q] > 0.3 && !original.data[q] ? 1 : 0;
     const stack: number[] = [];

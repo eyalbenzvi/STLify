@@ -178,3 +178,15 @@ describe("repair wizard stages (F-04)", () => {
     expect(after.triangles).toBeLessThanOrEqual(before.triangles + 64);
   });
 });
+
+describe("shrinkWrap on overlapping bodies", () => {
+  it("unites two crossing boxes instead of refusing over their doubly-counted volume", async () => {
+    const kernel = await getGeometryKernel();
+    const r = await shrinkWrap(kernel, mergeMeshes([boxMesh(20, 20, 10), boxMesh(20, 20, 10, [10, 10, 5])]), { voxelMm: 0.4 });
+    expect(r.refusedHe).toBeNull();
+    // 4000 + 4000 − 500 shared.
+    expect(r.volumeAfterMm3 / 7500).toBeGreaterThan(0.99);
+    expect(r.volumeAfterMm3 / 7500).toBeLessThan(1.01);
+    expect(r.closed.filter((c) => c.kind === "cavity")).toHaveLength(0);
+  });
+});
