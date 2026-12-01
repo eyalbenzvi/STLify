@@ -42,8 +42,18 @@ export function RulesEditor({ materialId, materialNameHe, rules, onChange, onRes
   const defaults = defaultDesignRulesFor(materialId);
   const changed = FIELDS.filter((f) => rules[f.key] !== defaults[f.key]).length;
   return (
-    <details className="rounded-md border border-slate-200 p-3" data-testid="prep-rules" open={open} onToggle={(e) => onOpenChange(e.currentTarget.open)}>
-      <summary className="cursor-pointer max-lg:py-2.5 text-sm font-bold text-slate-700">
+    <details className="rounded-md border border-slate-200 p-3" data-testid="prep-rules" open={open}>
+      {/* Opened by the click itself, not by the browser's later "toggle"
+          event: a threshold edited right after opening starts a check, the
+          panel is rebuilt, and a toggle that had not fired yet was lost —
+          the editor came back closed. */}
+      <summary
+        className="cursor-pointer max-lg:py-2.5 text-sm font-bold text-slate-700"
+        onClick={(e) => {
+          e.preventDefault();
+          onOpenChange(!open);
+        }}
+      >
         ספי הבדיקה ל-{materialNameHe}
         {changed > 0 && <span className="ms-2 text-xs font-normal text-blue-700">● שונה ({changed})</span>}
       </summary>
