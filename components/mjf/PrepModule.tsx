@@ -20,14 +20,13 @@ import type { Finding, PartReport } from "@/lib/mjf/checks";
 import { runMjfJob, MjfJobCancelled, type MjfJobHandle } from "@/lib/mjf/client";
 import { standalonePartEstimate } from "@/lib/mjf/cost";
 import { HE } from "@/lib/mjf/hebrew";
-import { DRAIN_SIDES, latticeFillFraction, type DrainHole, type DrainSide } from "@/lib/mjf/lighten";
+import { latticeFillFraction, type DrainSide } from "@/lib/mjf/lighten";
 import { adviseOrientation } from "@/lib/mjf/orientationAdvice";
 import {
   DEFAULT_DESIGN_RULES,
   DEFAULT_PREP,
   EMPTY_COST_RATES,
   MJF_MATERIALS,
-  getMjfMachine,
   getMjfMaterial,
   type MjfCostRates,
 } from "@/lib/mjf/profiles";
@@ -44,16 +43,7 @@ import {
   storeGet,
   storeSet,
 } from "@/lib/parts/poolStore";
-import {
-  BOX_SIDES,
-  BOX_SIDE_LABELS_HE,
-  SCENARIO_PRESETS,
-  oppositeSide,
-  type BoxSide,
-  type RegionPreview,
-  type StrengthResult,
-  type StrengthScenario,
-} from "@/lib/strength";
+import { SCENARIO_PRESETS, type BoxSide, type RegionPreview, type StrengthResult, type StrengthScenario } from "@/lib/strength";
 import { MjfViewer, type ViewerMarker } from "./MjfViewer";
 import { newId, type PoolPart } from "./nestPool";
 import {
@@ -62,73 +52,26 @@ import {
   Kpi,
   ModuleShell,
   Notice,
-  NumberInput,
   PrimaryButton,
-  QuantityStepper,
   SecondaryButton,
   type StepDef,
 } from "./ModuleShell";
+import { DrainCard } from "./prep/DrainCard";
+import { CostEstimateCard, ExportPanel } from "./prep/ExportPanel";
+import { FindingsList } from "./prep/FindingsList";
+import { LightenCard } from "./prep/LightenCard";
+import { overlayColors } from "./prep/overlayColors";
+import { StrengthPanel } from "./prep/StrengthPanel";
+import { g1, grams, machine, type HistoryEntry, type HoleSpec, type Message, type Overlay, type PrepSession, type StepId } from "./prep/shared";
 
-type StepId = "load" | "check" | "improve" | "strength" | "export";
-type Vec3 = { x: number; y: number; z: number };
-/** One drain hole in the editable list. */
-type HoleSpec =
-  | { id: number; kind: "auto"; hole: DrainHole; diameterMm: number }
-  | { id: number; kind: "manual"; point: Vec3; normal: Vec3; diameterMm: number };
 let holeId = 1;
 
-type Overlay = "none" | "thin" | "thick" | "gap" | "stress" | "regions";
-type Message = { tone: "error" | "warn" | "info" | "ok"; text: string; action?: "drain" | "nest" };
-
-interface PrepSession {
-  name: string;
-  source: { rawMesh: MeshData; unit: LengthUnit };
-  mesh: MeshData;
-  history: HistoryEntry[];
-  origin: { partId: string; name: string } | null;
-  holeSpecs: HoleSpec[];
-  drainBase: MeshData | null;
-  drainDirty: boolean;
-  upChoice: number;
-  step: StepId;
-  materialId: string;
-}
-
-interface HistoryEntry {
-  labelHe: string;
-  mesh: MeshData;
-  /** Volume, not grams: the material can change after the entry is made. */
-  volumeMm3: number;
-}
-
-const machine = getMjfMachine("hpJetFusion5620");
 const SAMPLES = [
   { file: "trimesh_featuretype.stl", labelHe: "חלק מעובד (באינצ׳ים)" },
   { file: "nasa_fablab_artifact.stl", labelHe: "חלק מבחן ייצור" },
   { file: "trimesh_idler_riser.stl", labelHe: "תושבת קטנה (באינצ׳ים)" },
 ];
 
-const SEVERITY_STYLE: Record<Finding["severity"], { dot: string; labelHe: string }> = {
-  error: { dot: "bg-red-500", labelHe: "חוסם הדפסה" },
-  warn: { dot: "bg-amber-500", labelHe: "כדאי לבדוק" },
-  info: { dot: "bg-slate-400", labelHe: "לידיעה" },
-};
-
-/** Button label for a finding's fix, or null when there is no tool for it yet. */
-function fixLabelHe(fix: Finding["fix"], targetMm?: number): string | null {
-  if (fix === "repair") return "תקן אוטומטית";
-  if (fix === "thicken") return targetMm ? `עבה את הדפנות הדקות ל-${targetMm} מ״מ` : "עבה את הדפנות הדקות";
-  if (fix === "widenGap") return targetMm ? `הרחב את המרווחים ל-${targetMm} מ״מ` : "הרחב את המרווחים";
-  if (fix === "rotateToFit") return "סובב לכיוון שנכנס לתא";
-  if (fix === "split") return "חתוך לחלקים שנכנסים לתא";
-  if (fix === "separate") return "הפרד לחלקים נפרדים";
-  if (fix === "hollow" || fix === "lattice") return "עבור לריקון";
-  if (fix === "drain") return "עבור לניקוז";
-  return null;
-}
-
-const g1 = (v: number): string => (v >= 100 ? v.toFixed(0) : v.toFixed(1));
-const grams = (volumeMm3: number, density: number): number => (volumeMm3 / 1000) * density;
 
 /** Largest dimension a raw mesh would have in each unit, for the unit question. */
 function largestIn(mesh: MeshData, unit: LengthUnit): string {
@@ -144,63 +87,6 @@ function largestIn(mesh: MeshData, unit: LengthUnit): string {
   return size >= 100 ? size.toFixed(0) : size >= 10 ? size.toFixed(1) : size.toFixed(2);
 }
 
-/** Per-triangle RGB for the active overlay. */
-function overlayColors(
-  overlay: Overlay,
-  report: PartReport | null,
-  strength: StrengthResult | null,
-  regions: Pick<RegionPreview, "fixedTriangles" | "loadTriangles"> | null,
-  limitMpa: number
-): Float32Array | null {
-  const base = [0.62, 0.66, 0.72];
-  const paint = (n: number, pick: (t: number) => [number, number, number] | null): Float32Array => {
-    const out = new Float32Array(n * 3);
-    for (let t = 0; t < n; t++) {
-      const c = pick(t) ?? base;
-      out[t * 3] = c[0];
-      out[t * 3 + 1] = c[1];
-      out[t * 3 + 2] = c[2];
-    }
-    return out;
-  };
-  if (overlay === "thin" && report) {
-    const w = report.wallThickness;
-    return paint(w.length, (t) =>
-      w[t] < DEFAULT_DESIGN_RULES.minWallErrorMm ? [0.86, 0.15, 0.15] : w[t] < DEFAULT_DESIGN_RULES.minWallWarnMm ? [0.96, 0.62, 0.04] : null
-    );
-  }
-  if (overlay === "thick" && report) {
-    const s = report.sectionThickness;
-    const limit = DEFAULT_DESIGN_RULES.thickSectionWarnMm;
-    return paint(s.length, (t) => {
-      if (s[t] <= limit) return null;
-      const k = Math.min(1, (s[t] - limit) / limit);
-      return [0.96, 0.62 - 0.45 * k, 0.04];
-    });
-  }
-  if (overlay === "gap" && report) {
-    const g = report.gapWidth;
-    return paint(g.length, (t) => (g[t] < DEFAULT_DESIGN_RULES.minBodyClearanceMm ? [0.96, 0.62, 0.04] : null));
-  }
-  if (overlay === "regions" && regions) {
-    // Blue = held, magenta = loaded: neither is a status colour.
-    return paint(regions.fixedTriangles.length, (t) =>
-      regions.fixedTriangles[t] ? [0.15, 0.39, 0.92] : regions.loadTriangles[t] ? [0.75, 0.15, 0.83] : null
-    );
-  }
-  if (overlay === "stress" && strength) {
-    const s = strength.triangleStressMpa;
-    return paint(s.length, (t) => {
-      if (!Number.isFinite(s[t])) return null;
-      // Blue (unloaded) through green and yellow to red (at the limit).
-      const k = Math.min(1, Math.max(0, s[t] / limitMpa));
-      if (k < 0.33) return [0.15, 0.35 + k * 1.5, 0.9 - k * 1.5];
-      if (k < 0.66) return [0.15 + (k - 0.33) * 2.5, 0.85, 0.4 - (k - 0.33) * 1.0];
-      return [0.97, 0.85 - (k - 0.66) * 2.2, 0.08];
-    });
-  }
-  return null;
-}
 
 export function PrepModule() {
   const [step, setStepRaw] = useState<StepId>("load");
@@ -1003,37 +889,7 @@ export function PrepModule() {
               </p>
             </div>
             {report.findings.length === 0 && <Notice tone="ok">לא נמצאו בעיות בבדיקות התכן.</Notice>}
-            <ul className="flex flex-col gap-2" data-testid="prep-findings">
-              {report.findings.map((f, i) => {
-                const actionLabel = fixLabelHe(f.fix, f.fixTargetMm);
-                const style = SEVERITY_STYLE[f.severity];
-                return (
-                  <li key={i} data-testid={`prep-finding-${f.id}`} className="rounded-md border border-slate-200 p-3">
-                    <p className="flex items-center gap-2 text-sm font-bold">
-                      <span className={`h-2.5 w-2.5 flex-none rounded-full ${style.dot}`} aria-hidden />
-                      {f.titleHe}
-                      <span className="ms-auto text-xs font-normal text-slate-400">{style.labelHe}</span>
-                    </p>
-                    <p className="mt-1 text-sm leading-relaxed text-slate-600">{f.detailHe}</p>
-                    {f.fixHintHe && (
-                      <p className="mt-1 text-sm leading-relaxed text-slate-800" data-testid={`prep-hint-${f.id}`}>{f.fixHintHe}</p>
-                    )}
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {actionLabel && (
-                        <SecondaryButton onClick={() => applyFix(f)} disabled={busy} testId={`prep-fix-${f.id}`}>
-                          {actionLabel}
-                        </SecondaryButton>
-                      )}
-                      {f.overlay && (
-                        <SecondaryButton onClick={() => setOverlay(overlay === f.overlay ? "none" : (f.overlay as Overlay))} testId={`prep-show-${f.id}`}>
-                          {overlay === f.overlay ? "הסתר סימון" : "הצג על החלק"}
-                        </SecondaryButton>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
+            <FindingsList findings={report.findings} busy={busy} overlay={overlay} onApplyFix={applyFix} onOverlayChange={setOverlay} />
             <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
               <dt className="text-slate-500">מידות</dt>
               <dd dir="ltr" className="text-end" data-testid="prep-dims">{report.mass.sizeMm.x.toFixed(1)} × {report.mass.sizeMm.y.toFixed(1)} × {report.mass.sizeMm.z.toFixed(1)} mm</dd>
@@ -1121,8 +977,6 @@ export function PrepModule() {
     );
   } else if (step === "improve") {
     const trapped = report?.findings.some((f) => f.id === "trappedPowder") ?? false;
-    const lightenLabel = mode === "lattice" ? "בנה שריג פנימי" : "רוקן את החלק";
-    const DrainButton = trapped || drainBase !== null ? PrimaryButton : SecondaryButton;
     panel = (
       <div className="flex flex-col gap-4">
         {progress}
@@ -1130,169 +984,43 @@ export function PrepModule() {
         {material.flexible && (
           <Notice tone="warn">ב-TPU ריקון או שריג משנים מאוד את הקשיחות והתחושה של החלק. ודאו עם הלקוח לפני ביצוע.</Notice>
         )}
-        <section className="rounded-lg border border-slate-200 p-3">
-          <h3 className="mb-2 text-sm font-bold text-slate-700">הפחתת משקל</h3>
-          <div role="radiogroup" aria-label="שיטה" className="mb-3 flex gap-1">
-            {([["hollow", "ריקון (Hollow)"], ["lattice", "שריג פנימי (Lattice)"]] as const).map(([value, labelHe]) => (
-              <button
-                key={value}
-                type="button"
-                role="radio"
-                aria-checked={mode === value}
-                data-testid={`prep-mode-${value}`}
-                onClick={() => setMode(value)}
-                className={`flex-1 rounded-md px-3 py-1.5 text-sm ${mode === value ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}
-              >
-                {labelHe}
-              </button>
-            ))}
-          </div>
-          <p className="mb-3 text-xs leading-relaxed text-slate-500">
-            {mode === "hollow"
-              ? "מרוקן את פנים החלק ומשאיר דופן חיצונית. חוסך הכי הרבה חומר, ומחליש את החלק."
-              : "ממלא את הפנים במבנה גירואיד. חוסך פחות, והחלק נשאר קשיח יותר מחלק מרוקן."}
-          </p>
-          <div className="grid grid-cols-2 gap-3">
-            <NumberInput labelHe="עובי דופן חיצונית" unitHe="מ״מ" value={shellMm} min={0.8} max={20} step={0.5} onChange={setShellMm} testId="prep-shell" />
-            {mode === "lattice" && (
-              <>
-                <NumberInput labelHe="גודל תא" unitHe="מ״מ" value={cellMm} min={4} max={40} onChange={setCellMm} />
-                <NumberInput labelHe="עובי דופן השריג (מינימלי)" unitHe="מ״מ" value={latticeWallMm} min={0.5} max={5} step={0.1} onChange={setLatticeWallMm} />
-              </>
-            )}
-          </div>
-          {forecast !== null && (
-            <p className="mt-2 text-xs text-slate-500" data-testid="prep-forecast">
-              משקל צפוי: כ-{g1(forecast)} ג׳ במקום {g1(weight)} ג׳ (הערכה גסה לפני החישוב).
-            </p>
-          )}
-          {mode === "lattice" && cellMm / 2 - latticeWallMm < DEFAULT_DESIGN_RULES.minPowderPassageMm && (
-            <p className="mt-2 text-xs text-amber-700">
-              המעבר בין דפנות השריג ({(cellMm / 2 - latticeWallMm).toFixed(1)} מ״מ) צר מ-{DEFAULT_DESIGN_RULES.minPowderPassageMm} מ״מ, והאבקה עלולה להיתקע בו.
-            </p>
-          )}
-          <div className="mt-3">
-            <PrimaryButton onClick={() => void lighten()} disabled={busy || !mesh} testId="prep-lighten">
-              {lightenLabel}
-            </PrimaryButton>
-          </div>
-          <details className="mt-3">
-            <summary className="cursor-pointer text-sm text-slate-600">יש לי משקל יעד</summary>
-            <div className="mt-2 flex items-end gap-2">
-              <NumberInput labelHe="משקל רצוי" unitHe="גרם" value={targetGrams} min={0} max={100000} onChange={setTargetGrams} testId="prep-target" />
-              <SecondaryButton onClick={() => void solveTarget()} disabled={busy || !(targetGrams > 0)} testId="prep-target-solve">
-                מצא עובי דופן
-              </SecondaryButton>
-            </div>
-          </details>
-        </section>
+        <LightenCard
+          mode={mode}
+          onModeChange={setMode}
+          shellMm={shellMm}
+          onShellMmChange={setShellMm}
+          cellMm={cellMm}
+          onCellMmChange={setCellMm}
+          latticeWallMm={latticeWallMm}
+          onLatticeWallMmChange={setLatticeWallMm}
+          forecast={forecast}
+          weight={weight}
+          busy={busy}
+          hasMesh={!!mesh}
+          onLighten={() => void lighten()}
+          targetGrams={targetGrams}
+          onTargetGramsChange={setTargetGrams}
+          onSolveTarget={() => void solveTarget()}
+        />
 
-        <section className="rounded-lg border border-slate-200 p-3" data-testid="prep-drain-card" ref={drainCard}>
-          <h3 className="mb-2 text-sm font-bold text-slate-700">חורי ניקוז</h3>
-          <p className="mb-3 text-xs leading-relaxed text-slate-500">
-            {trapped
-              ? "יש בחלק חלל שהאבקה כלואה בו. חורי הניקוז משמשים לניקוי האבקה אחרי ההדפסה, בהתזה ובאוויר דחוס: שני חורים בצדדים מנוגדים מאפשרים לנשוף מצד אחד ולהוציא מהשני. בחרו צדדים שאינם פאות נראות; הצדדים מתייחסים לחלק כפי שהוא מוצג כאן."
-              : "לא נמצא כרגע חלל שהאבקה כלואה בו. אפשר עדיין להוסיף חור ידנית בלחיצה על החלק."}
-          </p>
-          <fieldset className="mb-3">
-            <legend className="mb-1 text-sm text-slate-600">מאילו צדדים לקדוח</legend>
-            <div className="grid grid-cols-2 gap-x-3 gap-y-1">
-              {DRAIN_SIDES.map((side) => (
-                <label key={side.id} className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={drainSides.includes(side.id)}
-                    data-testid={`prep-drain-side-${side.id}`}
-                    onChange={(e) => {
-                      setDrainSides((list) => (e.target.checked ? [...list, side.id] : list.filter((x) => x !== side.id)));
-                    }}
-                  />
-                  {side.labelHe}
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          <NumberInput
-            labelHe="קוטר לחורים חדשים"
-            unitHe="מ״מ"
-            value={drainDiameter}
-            min={DEFAULT_PREP.minDrainHoleDiameterMm}
-            max={20}
-            step={0.5}
-            onChange={setDrainDiameter}
-          />
-          <div className="mt-3 flex flex-wrap gap-2">
-            <SecondaryButton onClick={() => void previewDrain()} disabled={busy || !mesh || drainSides.length === 0} testId="prep-drain-preview">
-              הצע חורים והצג על החלק
-            </SecondaryButton>
-            <SecondaryButton onClick={() => setPicking((v) => !v)} disabled={busy || !mesh} testId="prep-drain-pick">
-              {picking ? "סיום הוספה ידנית" : "הוסף חור בלחיצה על החלק"}
-            </SecondaryButton>
-          </div>
-          {picking && (
-            <p className="mt-2 rounded bg-blue-50 px-2 py-1.5 text-xs text-blue-800" data-testid="prep-drain-picking">
-              לחצו על החלק במקום שבו רוצים חור. החור נקדח בניצב למשטח, בעומק הדופן באותה נקודה.
-            </p>
-          )}
-          {drainNotes.map((note, i) => (
-            <p key={i} className="mt-2 rounded bg-amber-50 px-2 py-1.5 text-xs text-amber-900" data-testid="prep-drain-note">
-              {note}
-            </p>
-          ))}
-          {holeSpecs.length > 0 && (
-            <>
-              <p className="mt-3 text-xs text-slate-500" data-testid="prep-drain-status">
-                {drainBase === null
-                  ? "החורים מתוכננים ועדיין לא נקדחו."
-                  : drainDirty
-                    ? "הרשימה שונתה. לחצו ״עדכן״ כדי להחיל את השינוי על החלק."
-                    : "החורים האלה קדוחים בחלק. אפשר לשנות קוטר או להסיר חור בכל רגע."}
-              </p>
-              <ul className="mt-1 flex flex-col gap-1 text-sm" data-testid="prep-drain-list">
-                {holeSpecs.map((h, i) => (
-                  <li key={h.id} className="flex items-center gap-2 rounded bg-slate-50 px-2 py-1.5">
-                    <span className="flex-1">
-                      {h.kind === "auto"
-                        ? `חור אוטומטי ${DRAIN_SIDES.find((d) => d.id === h.hole.side)?.labelHe ?? ""}`
-                        : `חור ידני ${holeSpecs.slice(0, i + 1).filter((x) => x.kind === "manual").length}`}
-                    </span>
-                    <label className="flex items-center gap-1 text-xs text-slate-500">
-                      <span>קוטר</span>
-                      <select
-                        aria-label={`קוטר חור ${i + 1}`}
-                        className="rounded border border-slate-300 bg-white px-1 py-0.5 text-xs"
-                        value={h.diameterMm}
-                        data-testid="prep-drain-hole-diameter"
-                        onChange={(e) => editHole(h.id, { diameterMm: Number(e.target.value) })}
-                      >
-                        {[...new Set([2, 3, 4, 5, 6, 8, 10, h.diameterMm])].sort((a, b) => a - b).map((d) => (
-                          <option key={d} value={d}>{d} מ״מ</option>
-                        ))}
-                      </select>
-                    </label>
-                    <button type="button" className="text-xs text-red-600 underline" data-testid="prep-drain-hole-remove" onClick={() => editHole(h.id, null)}>
-                      הסר
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {drainBase !== null && holeSpecs.length === 0 && (
-            <p className="mt-3 text-xs text-amber-700" data-testid="prep-drain-status">
-              כל החורים הוסרו מהרשימה. לחצו ״עדכן״ כדי להחזיר את החלק למצבו לפני הקידוח.
-            </p>
-          )}
-          <div className="mt-3">
-            <DrainButton
-              onClick={() => void (drainBase !== null ? drillHoles(holeSpecs) : drain())}
-              disabled={busy || !mesh || (drainBase !== null ? !drainDirty : drainSides.length === 0 && holeSpecs.length === 0)}
-              testId="prep-drain"
-            >
-              {drainBase === null ? "קדח חורי ניקוז" : drainDirty ? "עדכן את החורים בחלק" : "החורים מעודכנים"}
-            </DrainButton>
-          </div>
-        </section>
+        <DrainCard
+          cardRef={drainCard}
+          trapped={trapped}
+          drainSides={drainSides}
+          onDrainSidesChange={setDrainSides}
+          drainDiameter={drainDiameter}
+          onDrainDiameterChange={setDrainDiameter}
+          disabled={busy || !mesh}
+          picking={picking}
+          onTogglePicking={() => setPicking((v) => !v)}
+          drainNotes={drainNotes}
+          holeSpecs={holeSpecs}
+          drilled={drainBase !== null}
+          drainDirty={drainDirty}
+          onPreview={() => void previewDrain()}
+          onEditHole={editHole}
+          onDrill={() => void (drainBase !== null ? drillHoles(holeSpecs) : drain())}
+        />
 
         {history.length > 0 && (
           <section>
@@ -1319,276 +1047,75 @@ export function PrepModule() {
       </div>
     );
   } else if (step === "strength") {
-    const kind = preset.kind;
-    const needsLoadSide = kind !== "gravity" && kind !== "drop";
-    // Any change of input makes the result on screen a result for something else.
-    const changed = <T,>(setter: (v: T) => void) => (v: T): void => {
-      setter(v);
-      clearStrength();
-    };
-    const tone = !strength
-      ? ""
-      : strength.comparativeOnly
-        ? "border-slate-200 bg-slate-50"
-        : strength.reliability === "invalid"
-          ? "border-amber-300 bg-amber-50"
-          : !strength.passes
-            ? "border-red-200 bg-red-50"
-            : strength.reliability === "limited"
-              ? "border-amber-200 bg-amber-50"
-              : "border-emerald-200 bg-emerald-50";
     panel = (
-      <div className="flex flex-col gap-3">
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="text-slate-600">תרחיש</span>
-          <select
-            className="rounded-md border border-slate-300 px-2 py-1.5 text-sm"
-            value={presetId}
-            data-testid="prep-scenario"
-            onChange={(e) => {
-              const next = SCENARIO_PRESETS.find((p) => p.id === e.target.value) ?? SCENARIO_PRESETS[0];
-              setPresetId(next.id);
-              setMagnitude(next.defaultMagnitude);
-              clearStrength();
-            }}
-          >
-            {SCENARIO_PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>{p.nameHe}</option>
-            ))}
-          </select>
-          <span className="text-xs text-slate-500">{preset.descriptionHe}</span>
-        </label>
-        <NumberInput labelHe={preset.magnitudeLabelHe} unitHe={preset.unitHe} value={magnitude} min={0} step={preset.defaultMagnitude >= 10 ? 10 : 0.1} onChange={changed(setMagnitude)} testId="prep-magnitude" />
-        <div className="grid grid-cols-2 gap-3">
-          <label className="flex flex-col gap-1 text-sm">
-            <span className="text-slate-600">{kind === "drop" ? "הצד שפוגע ברצפה" : "הצד המקובע"}</span>
-            <select
-              className="rounded-md border border-slate-300 px-2 py-1.5 text-sm"
-              value={fixedSide}
-              data-testid="prep-fixed-side"
-              onChange={(e) => {
-                const side = e.target.value as BoxSide;
-                setFixedSide(side);
-                setLoadSide(oppositeSide(side));
-                clearStrength();
-              }}
-            >
-              {BOX_SIDES.map((s) => (
-                <option key={s} value={s}>{BOX_SIDE_LABELS_HE[s]}</option>
-              ))}
-            </select>
-          </label>
-          {needsLoadSide && (
-            <label className="flex flex-col gap-1 text-sm">
-              <span className="text-slate-600">הצד שעליו פועל העומס</span>
-              <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm" value={loadSide} onChange={(e) => changed(setLoadSide)(e.target.value as BoxSide)}>
-                {BOX_SIDES.filter((s) => s !== fixedSide).map((s) => (
-                  <option key={s} value={s}>{BOX_SIDE_LABELS_HE[s]}</option>
-                ))}
-              </select>
-            </label>
-          )}
-          {kind === "gravity" && (
-            // Gravity has a direction of its own; it used to be taken, unseen,
-            // as "away from the fixture", which is the mildest case there is.
-            <label className="flex flex-col gap-1 text-sm">
-              <span className="text-slate-600">כיוון הכובד (לאן החלק נמשך)</span>
-              <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm" value={gravitySide} data-testid="prep-gravity-side" onChange={(e) => changed(setGravitySide)(e.target.value as BoxSide)}>
-                {BOX_SIDES.map((s) => (
-                  <option key={s} value={s}>{BOX_SIDE_LABELS_HE[s]}</option>
-                ))}
-              </select>
-            </label>
-          )}
-          {kind === "drop" && (
-            <NumberInput labelHe="מסה נוספת שהחלק נושא" unitHe="גרם" value={extraMass} min={0} max={100000} step={10} onChange={changed(setExtraMass)} hintHe="תכולה של בית או מארז" />
-          )}
-        </div>
-        <p className="text-xs text-slate-500">הצירים מסומנים בפינת התצוגה. ״הצג אזורים״ צובע את מה שיוחזק ואת מה שיועמס, לפני החישוב.</p>
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="text-slate-600">דיוק החישוב</span>
-          <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm" value={quality} data-testid="prep-quality" onChange={(e) => changed(setQuality)(Number(e.target.value))}>
-            <option value={25000}>מהיר</option>
-            <option value={60000}>רגיל</option>
-            <option value={150000}>מדויק (איטי)</option>
-          </select>
-        </label>
-        {progress}
-        {note}
-        <div className="flex gap-2">
-          <div className="flex-1">
-            <PrimaryButton onClick={() => void analyze()} disabled={busy || !mesh} testId="prep-analyze">
-              חשב
-            </PrimaryButton>
-          </div>
-          <SecondaryButton onClick={() => void showRegions()} disabled={busy || !mesh} testId="prep-show-regions">
-            הצג אזורים
-          </SecondaryButton>
-        </div>
-        {regions && !strength && !busy && (
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm" data-testid="prep-regions">
-            <dt className="text-slate-500">שטח מקובע (כחול)</dt><dd>{regions.fixedAreaMm2.toFixed(0)} ממ״ר</dd>
-            {regions.loadAreaMm2 > 0 && (
-              <>
-                <dt className="text-slate-500">שטח עמוס (סגול)</dt><dd>{regions.loadAreaMm2.toFixed(0)} ממ״ר</dd>
-              </>
-            )}
-          </dl>
-        )}
-        {regions && !strength && !busy && regions.warningsHe.map((w, i) => <Notice key={i} tone="warn">{w}</Notice>)}
-        {strength && !busy && (
+      <StrengthPanel
+        inputs={{ presetId, magnitude, fixedSide, loadSide, gravitySide, extraMass, quality }}
+        // Any change of input makes the result on screen a result for something else.
+        onInputsChange={(patch) => {
+          if (patch.presetId !== undefined) setPresetId(patch.presetId);
+          if (patch.magnitude !== undefined) setMagnitude(patch.magnitude);
+          if (patch.fixedSide !== undefined) setFixedSide(patch.fixedSide);
+          if (patch.loadSide !== undefined) setLoadSide(patch.loadSide);
+          if (patch.gravitySide !== undefined) setGravitySide(patch.gravitySide);
+          if (patch.extraMass !== undefined) setExtraMass(patch.extraMass);
+          if (patch.quality !== undefined) setQuality(patch.quality);
+          clearStrength();
+        }}
+        status={
           <>
-            <div data-testid="prep-strength-verdict" data-reliability={strength.reliability} className={`rounded-lg border p-3 ${tone}`}>
-              <p className="text-sm font-bold leading-relaxed">{strength.summaryHe}</p>
-            </div>
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
-              {!strength.comparativeOnly && strength.reliability !== "invalid" && (
-                <>
-                  <dt className="text-slate-500">מקדם ביטחון</dt>
-                  <dd data-testid="prep-safety-factor">{Number.isFinite(strength.safetyFactor) ? strength.safetyFactor.toFixed(1) : "גבוה מאוד"}</dd>
-                </>
-              )}
-              <dt className="text-slate-500">מאמץ מרבי</dt>
-              <dd>{strength.maxVonMisesMpa.toFixed(1)} MPa · מותר {strength.allowableMpa.toFixed(1)}</dd>
-              <dt className="text-slate-500">תזוזה מרבית</dt>
-              <dd>{strength.maxDisplacementMm.toFixed(2)} מ״מ</dd>
-              <dt className="text-slate-500">מעוות מרבי</dt>
-              <dd>{(strength.maxStrain * 100).toFixed(2)}%</dd>
-              <dt className="text-slate-500">שטח מקובע / עמוס</dt>
-              <dd>{strength.fixedAreaMm2.toFixed(0)} / {strength.loadAreaMm2.toFixed(0)} ממ״ר</dd>
-              <dt className="text-slate-500">רזולוציה</dt>
-              <dd>{strength.voxelMm.toFixed(2)} מ״מ · {strength.elementCount.toLocaleString("en-US")} אלמנטים</dd>
-              <dt className="text-slate-500">נתוני החומר בחישוב</dt>
-              <dd>מודול {material.youngMpa.toLocaleString("en-US")} MPa · חוזק {material.strengthMpa} MPa</dd>
-            </dl>
-            {strength.warningsHe.map((w, i) => (
-              <Notice key={i} tone="warn">{w}</Notice>
-            ))}
-            {strength.reliability !== "ok" && quality < 150000 && !strength.comparativeOnly && (
-              <SecondaryButton
-                testId="prep-recompute-fine"
-                onClick={() => {
-                  setQuality(150000);
-                  setStrength(null);
-                  setMessage({ tone: "info", text: "הדיוק הועלה ל״מדויק״. לחצו ״חשב״ שוב." });
-                }}
-              >
-                העלה את הדיוק וחשב שוב
-              </SecondaryButton>
-            )}
-            <Notice tone="info">
-              {strength.notesHe.join(" ")} החישוב ליניארי, לעומס רגעי בטמפרטורת החדר ובחומר יבש. זו הערכה הנדסית, לא אישור תכן: התעייפות, זחילה, קריסה, חום ולחות אינם נבדקים.
-            </Notice>
-            <div className="flex flex-wrap gap-2">
-              <SecondaryButton onClick={() => setOverlay(overlay === "stress" ? "none" : "stress")}>
-                {overlay === "stress" ? "הסתר מפת מאמצים" : "הצג מפת מאמצים"}
-              </SecondaryButton>
-              <SecondaryButton onClick={() => setOverlay(overlay === "regions" ? "stress" : "regions")} testId="prep-toggle-regions">
-                {overlay === "regions" ? "חזרה למפת המאמצים" : "הצג אזורי קיבוע ועומס"}
-              </SecondaryButton>
-            </div>
+            {progress}
+            {note}
           </>
-        )}
-        {toExport}
-      </div>
+        }
+        busy={busy}
+        hasMesh={!!mesh}
+        onAnalyze={() => void analyze()}
+        onShowRegions={() => void showRegions()}
+        regions={regions}
+        strength={strength}
+        material={material}
+        overlay={overlay}
+        onOverlayChange={setOverlay}
+        onRecomputeFine={() => {
+          setQuality(150000);
+          setStrength(null);
+          setMessage({ tone: "info", text: "הדיוק הועלה ל״מדויק״. לחצו ״חשב״ שוב." });
+        }}
+        footer={toExport}
+      />
     );
   } else {
     const before = original ? grams(original.volumeMm3, density) : 0;
-    const rate = (key: "powderPricePerKg" | "agentsCostPerBuild" | "machineHourRate" | "laborCostPerBuild", labelHe: string, unitHe: string) => (
-      <NumberInput labelHe={labelHe} unitHe={unitHe} value={rates[key] ?? Number.NaN} min={0} onChange={(v) => setRates((r) => ({ ...r, [key]: v }))} hintHe={rates[key] === null ? "לא הוזן" : undefined} />
-    );
     panel = (
-      <div className="flex flex-col gap-3">
-        {progress}
-        {note}
-        {report && !report.printable && (
-          <Notice tone="error">
-            {report.errorCount === 1 ? "נשארה בעיה חוסמת אחת" : `נשארו ${report.errorCount} בעיות חוסמות`}. אפשר להוריד את הקובץ, אבל הוא אינו מוכן להדפסה.{" "}
-            <button type="button" className="font-bold underline" data-testid="prep-export-see-problems" onClick={() => setStep("check")}>
-              הצג את הבעיות
-            </button>
-          </Notice>
-        )}
-        <table className="w-full border-collapse text-sm" data-testid="prep-before-after">
-          <thead>
-            <tr className="bg-slate-50 text-xs text-slate-500">
-              <th className="border border-slate-200 px-2 py-1.5 text-start" />
-              <th className="border border-slate-200 px-2 py-1.5 text-start">לפני</th>
-              <th className="border border-slate-200 px-2 py-1.5 text-start">אחרי</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td className="border border-slate-200 px-2 py-1.5">משקל</td>
-              <td className="border border-slate-200 px-2 py-1.5">{g1(before)} ג׳</td>
-              <td className="border border-slate-200 px-2 py-1.5 font-bold">{g1(weight)} ג׳</td>
-            </tr>
-            <tr>
-              <td className="border border-slate-200 px-2 py-1.5">חיסכון</td>
-              <td className="border border-slate-200 px-2 py-1.5">—</td>
-              <td className="border border-slate-200 px-2 py-1.5">{before > 0 ? `${(((before - weight) / before) * 100).toFixed(0)}%` : "—"}</td>
-            </tr>
-            <tr>
-              <td className="border border-slate-200 px-2 py-1.5">מה נעשה</td>
-              <td className="border border-slate-200 px-2 py-1.5">—</td>
-              <td className="border border-slate-200 px-2 py-1.5">{history.length > 1 ? history.slice(1).map((h) => h.labelHe).join(", ") : "ללא שינוי"}</td>
-            </tr>
-          </tbody>
-        </table>
-        {estimate && (
-          <div className="rounded-lg border border-slate-200 p-3 text-sm">
-            <h3 className="mb-1 font-bold text-slate-700">הערכת עלות לחלק בודד</h3>
-            <p className="text-slate-600">
-              חלקו בעוגה טיפוסית (צפיפות 10%): {(estimate.shareOfBuild * 100).toFixed(2)}%.{" "}
-              {estimate.cost.price === null
-                ? "לא הוזנו כל המחירים, ולכן אין סכום."
-                : `מחיר משוער: ${estimate.cost.price.toFixed(0)} ${rates.currencyHe}.`}
-            </p>
-            <p className="mt-1 text-xs text-slate-400">ההערכה תלויה בחלקים שיודפסו יחד איתו. המספר המדויק מתקבל במודול הקינון.</p>
-            <details className="mt-2">
-              <summary className="cursor-pointer text-slate-600">מחירים (נשמרים במכשיר, משותפים עם הקינון)</summary>
-              <div className="mt-2 grid grid-cols-2 gap-3">
-                {rate("powderPricePerKg", "מחיר אבקה", `${rates.currencyHe} לק״ג`)}
-                {rate("agentsCostPerBuild", "אייג׳נטים", `${rates.currencyHe} לעוגה`)}
-                {rate("machineHourRate", "שעת מכונה", `${rates.currencyHe} לשעה`)}
-                {rate("laborCostPerBuild", "עבודה", `${rates.currencyHe} לעוגה`)}
-                <NumberInput labelHe="תוספת על העלות" unitHe="%" value={rates.marginPct} min={0} max={500} onChange={(v) => setRates((r) => ({ ...r, marginPct: v }))} />
-              </div>
-            </details>
-          </div>
-        )}
-        {origin ? (
-          <PrimaryButton onClick={() => void saveToNest()} disabled={!mesh || busy} testId="prep-save-to-nest">
-            שמור וחזור לרשימת הקינון
-          </PrimaryButton>
-        ) : (
-          <div className="rounded-lg border border-slate-200 p-3">
-            <h3 className="mb-2 text-sm font-bold text-slate-700">המשך לקינון</h3>
-            <div className="flex items-center gap-3">
-              <span className="text-sm text-slate-600">כמות</span>
-              <QuantityStepper value={nestQuantity} onChange={setNestQuantity} min={1} max={100000} ariaLabel="כמות לרשימת הקינון" testId="prep-nest-qty" />
-              <div className="flex-1">
-                <PrimaryButton onClick={() => void addToNest()} disabled={!mesh || busy} testId="prep-add-to-nest">
-                  הוסף לרשימת הקינון
-                </PrimaryButton>
-              </div>
-            </div>
-          </div>
-        )}
-        <SecondaryButton
-          testId="prep-download"
-          disabled={!mesh}
-          onClick={() => {
-            if (!mesh) return;
-            const base = name.replace(/\.stl$/i, "") || "part";
-            downloadBlob(meshDataToBinaryStl(mesh), `${base}-mjf.stl`);
-          }}
-        >
-          הורד STL (במילימטרים)
-        </SecondaryButton>
-      </div>
+      <ExportPanel
+        status={
+          <>
+            {progress}
+            {note}
+          </>
+        }
+        report={report}
+        onSeeProblems={() => setStep("check")}
+        beforeGrams={before}
+        afterGrams={weight}
+        changesHe={history.length > 1 ? history.slice(1).map((h) => h.labelHe).join(", ") : "ללא שינוי"}
+        costCard={estimate && <CostEstimateCard estimate={estimate} rates={rates} onRatesChange={setRates} />}
+        fromNest={!!origin}
+        onSaveToNest={() => void saveToNest()}
+        nestQuantity={nestQuantity}
+        onNestQuantityChange={setNestQuantity}
+        onAddToNest={() => void addToNest()}
+        disabled={!mesh || busy}
+        canDownload={!!mesh}
+        onDownload={() => {
+          if (!mesh) return;
+          const base = name.replace(/\.stl$/i, "") || "part";
+          downloadBlob(meshDataToBinaryStl(mesh), `${base}-mjf.stl`);
+        }}
+      />
     );
   }
+
 
   const statusTone = report && !report.printable ? "error" : report?.warnCount ? "warn" : report ? "ok" : undefined;
   return (

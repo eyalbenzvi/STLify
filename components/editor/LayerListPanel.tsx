@@ -6,9 +6,10 @@
  */
 
 import { useState } from "react";
-import type { DesignDocument, DesignLayer } from "@/types/design";
+import type { BuiltinLayerType, DesignDocument, DesignLayer } from "@/types/design";
+import { findLayerKind } from "@/lib/geometry/registry/layerKinds";
 
-const TYPE_ICONS: Record<DesignLayer["type"], string> = {
+const TYPE_ICONS: Record<BuiltinLayerType, string> = {
   base: "▭",
   text: "א",
   svg: "✒",
@@ -19,7 +20,7 @@ const TYPE_ICONS: Record<DesignLayer["type"], string> = {
   hole: "◎",
 };
 
-const TYPE_NAMES_HE: Record<DesignLayer["type"], string> = {
+const TYPE_NAMES_HE: Record<BuiltinLayerType, string> = {
   base: "בסיס",
   text: "טקסט",
   svg: "SVG",
@@ -29,6 +30,15 @@ const TYPE_NAMES_HE: Record<DesignLayer["type"], string> = {
   sketch: "סקיצה",
   hole: "חור",
 };
+
+/** Built-in types from the tables above; extension kinds from the registry. */
+function typeIcon(type: DesignLayer["type"]): string {
+  return (TYPE_ICONS as Record<string, string | undefined>)[type] ?? findLayerKind(type)?.icon ?? "◇";
+}
+
+function typeNameHe(type: DesignLayer["type"]): string {
+  return (TYPE_NAMES_HE as Record<string, string | undefined>)[type] ?? findLayerKind(type)?.nameHe ?? type;
+}
 
 export interface LayerListPanelProps {
   document: DesignDocument;
@@ -87,11 +97,11 @@ export function LayerListPanel({
               <span
                 aria-hidden
                 className="w-5 text-center text-xs text-slate-400"
-                title={TYPE_NAMES_HE[layer.type]}
+                title={typeNameHe(layer.type)}
                 // Indent children so the hierarchy is visible at a glance.
                 style={layer.parentId ? { marginInlineStart: 12 } : undefined}
               >
-                {layer.parentId ? "└" : TYPE_ICONS[layer.type]}
+                {layer.parentId ? "└" : typeIcon(layer.type)}
               </span>
               {renaming === layer.id ? (
                 <input

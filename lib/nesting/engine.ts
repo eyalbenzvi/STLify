@@ -25,7 +25,8 @@
 
 import type { MeshData } from "@/lib/geometry/meshData";
 import { meshDataBounds, meshDataVolume } from "@/lib/geometry/meshData";
-import type { MjfMachineProfile, MjfNestSettings } from "@/lib/mjf/profiles";
+import type { MjfMachineProfile } from "@/lib/mjf/profiles";
+import type { MjfNestSettings } from "./settings";
 import { Container } from "./container";
 import { ORIENTATIONS, allowedOrientations, rotateMesh, rotatedExtent } from "./orientations";
 import { buildPartMask, type PartMask } from "./partMask";

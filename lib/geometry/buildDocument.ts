@@ -22,6 +22,7 @@
 import * as THREE from "three";
 import type {
   BaseLayer,
+  CombineMode,
   DesignDocument,
   DesignLayer,
   HoleLayer,
@@ -239,7 +240,16 @@ function isAnchoredToBase(document: DesignDocument, layer: DesignLayer): boolean
   if (!findBaseLayer(document)) return false;
   if (layer.type === "hole") return true;
   if (layer.type === "importedMesh") return false;
-  return layer.combine !== "standalone";
+  return combineOf(layer) !== "standalone";
+}
+
+/**
+ * A layer's combine mode. Every built-in kind that reaches here has one; an
+ * extension kind (lib/geometry/registry/layerKinds.ts) that declares none
+ * stands alone.
+ */
+function combineOf(layer: DesignLayer): CombineMode {
+  return (layer as { combine?: CombineMode }).combine ?? "standalone";
 }
 
 /**
@@ -314,7 +324,7 @@ export function effectiveCombineMode(
   if (layer.type === "base") return "standalone";
   if (document.baseMode === "baseless") return "standalone";
   if (!findBaseLayer(document)) return "standalone";
-  return layer.combine;
+  return combineOf(layer);
 }
 
 /** Printing clearance used for inlay pockets, mm. */

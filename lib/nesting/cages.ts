@@ -20,7 +20,8 @@
 import type { GeometryKernel, Contour } from "@/lib/geometry/kernel";
 import type { MeshData } from "@/lib/geometry/meshData";
 import { meshDataBounds, meshDataVolume } from "@/lib/geometry/meshData";
-import type { MjfMachineProfile, MjfNestSettings } from "@/lib/mjf/profiles";
+import type { MjfMachineProfile } from "@/lib/mjf/profiles";
+import type { MjfNestSettings } from "./settings";
 import { nestBuilds, type NestOptions } from "./engine";
 import { placeMesh } from "./exportBuild";
 import type { CageInfo, NestHooks, NestPart, NestResult, UnplacedPart } from "./types";

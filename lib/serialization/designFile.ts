@@ -36,6 +36,8 @@ import { DEFAULT_MATERIAL_SLOTS } from "@/lib/geometry/documentTemplates";
 import { PRINTER_PROFILES, type PrinterProfile } from "@/types/profiles";
 import type { Modifier, ModifierKind } from "@/lib/geometry/modifiers";
 import { defaultModifier } from "@/lib/geometry/modifiers";
+import { findLayerKind } from "@/lib/geometry/registry/layerKinds";
+import { findModifierKind } from "@/lib/geometry/registry/modifierKinds";
 import type { ParameterDefinition } from "@/lib/geometry/expression";
 import { decodeMeshData, encodeMeshData } from "@/lib/geometry/meshData";
 import { getMesh, storeMesh } from "@/lib/geometry/meshStore";
@@ -303,7 +305,8 @@ function sanitizeModifiers(value: unknown): Modifier[] {
   for (const raw of value) {
     if (!isRecord(raw)) continue;
     const kind = String(raw.kind) as ModifierKind;
-    if (!MODIFIER_KINDS.has(kind)) continue;
+    // Built-in kinds, or one from the modifier-kind registry.
+    if (!MODIFIER_KINDS.has(kind) && !findModifierKind(kind)) continue;
     if (out.length >= 32) break;
     // Start from the defaults, then overwrite with whatever the file
     // supplied — an unknown or missing field keeps a usable value instead of
@@ -389,7 +392,9 @@ function sanitizeLayer(
   meshIdMap: Map<string, string>,
   warningsHe: string[]
 ): DesignLayer | null {
-  if (!isRecord(raw) || typeof raw.type !== "string" || !LAYER_TYPES.has(raw.type)) {
+  // Not a built-in type: maybe an extension kind from the layer-kind registry.
+  const extension = isRecord(raw) && typeof raw.type === "string" ? findLayerKind(raw.type) : undefined;
+  if (!isRecord(raw) || typeof raw.type !== "string" || (!LAYER_TYPES.has(raw.type) && !extension)) {
     warningsHe.push("שכבה מסוג לא מוכר דולגה");
     return null;
   }
@@ -413,6 +418,16 @@ function sanitizeLayer(
   const combine = COMBINE_MODES.has(String(raw.combine))
     ? (String(raw.combine) as "raised" | "engraved" | "inlay" | "standalone")
     : "standalone";
+
+  if (extension && !LAYER_TYPES.has(raw.type)) {
+    return extension.sanitize(raw, common, {
+      number: finiteNumber,
+      string: boundedString,
+      combine,
+      meshIdMap,
+      warningsHe,
+    }) as DesignLayer | null;
+  }
 
   switch (raw.type) {
     case "base":

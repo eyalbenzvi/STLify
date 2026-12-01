@@ -10,7 +10,7 @@
 
 import type { EditorHistoryState, ParameterDefinition } from "@/types/design";
 import type { Modifier, ModifierKind } from "@/lib/geometry/modifiers";
-import { describeModifier, MODIFIER_NAMES_HE } from "@/lib/geometry/modifiers";
+import { describeModifier, EXTENSION_MODIFIER_KIND_NAMES, MODIFIER_NAMES_HE } from "@/lib/geometry/modifiers";
 import type { MeshStoreStats } from "@/lib/geometry/meshStore";
 import { NumberField } from "@/components/ui/NumberField";
 
@@ -179,6 +179,8 @@ const MODIFIER_KINDS: ModifierKind[] = [
   "remesh",
   "simplify",
   "smooth",
+  // Kinds added through lib/geometry/registry/modifierKinds.ts.
+  ...EXTENSION_MODIFIER_KIND_NAMES,
 ];
 
 export interface ModifierStackPanelProps {

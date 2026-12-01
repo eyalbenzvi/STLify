@@ -14,7 +14,7 @@
 
 import { Canvas, useThree } from "@react-three/fiber";
 import { GizmoHelper, GizmoViewport, OrbitControls } from "@react-three/drei";
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import * as THREE from "three";
 import type { MeshData } from "@/lib/geometry/meshData";
 
@@ -59,6 +59,26 @@ export interface MjfViewerProps {
   frame: "part" | "chamber";
   /** Changes whenever the camera should re-frame. */
   frameKey: string;
+  /**
+   * Extension points, so tools (measurement, zone boxes, drag gizmos) live in
+   * their own files and this viewer is not edited for each of them.
+   *
+   * `children`: react-three-fiber nodes added to the scene, in CHAMBER
+   * coordinates (mm, Z up, origin at the chamber's minimum corner).
+   */
+  children?: ReactNode;
+  /**
+   * react-three-fiber nodes drawn with the single part, in the PART's own
+   * coordinates (the same space as `markers` and `onPick`). Ignored when no
+   * part is shown.
+   */
+  partChildren?: ReactNode;
+  /**
+   * DOM content layered above the canvas. The layer ignores the pointer, so
+   * orbiting still works; an element that needs clicks sets
+   * `pointer-events: auto` on itself.
+   */
+  overlay?: ReactNode;
 }
 
 /** Non-indexed geometry so every triangle can carry its own colour. */
@@ -300,7 +320,7 @@ export function MjfViewer(props: MjfViewerProps) {
     return { center: c, radius: Math.hypot(chamberMm.x, chamberMm.y, chamberMm.z) / 2 };
   }, [frame, part, partOffset, chamberMm.x, chamberMm.y, chamberMm.z]);
 
-  return (
+  const canvas = (
     <Canvas
       frameloop="demand"
       dpr={[1, 2]}
@@ -321,9 +341,11 @@ export function MjfViewer(props: MjfViewerProps) {
         <group position={partOffset}>
           <SinglePart part={part} plane={null} onPick={onPick} />
           {markers?.map((m, i) => <Marker key={i} marker={m} />)}
+          {props.partChildren}
         </group>
       )}
       {instances?.map((g) => <InstancedPart key={g.key} group={g} plane={plane} />)}
+      {props.children}
       <OrbitControls makeDefault enableDamping={false} />
       {props.showAxes && (
         <GizmoHelper alignment="top-left" margin={[64, 64]}>
@@ -332,5 +354,15 @@ export function MjfViewer(props: MjfViewerProps) {
       )}
       <Framing center={center} radius={radius} frameKey={props.frameKey} />
     </Canvas>
+  );
+  // Without an overlay the canvas is returned bare, exactly as before.
+  if (props.overlay == null) return canvas;
+  return (
+    <div style={{ position: "relative", width: "100%", height: "100%" }}>
+      {canvas}
+      <div style={{ position: "absolute", inset: 0, pointerEvents: "none" }} data-testid="mjf-viewer-overlay">
+        {props.overlay}
+      </div>
+    </div>
   );
 }

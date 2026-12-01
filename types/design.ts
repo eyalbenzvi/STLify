@@ -64,7 +64,7 @@ export function identityTransform(): Transform3D {
 // Layers
 // ---------------------------------------------------------------------------
 
-export type LayerType =
+export type BuiltinLayerType =
   | "base"
   | "text"
   | "svg"
@@ -73,6 +73,20 @@ export type LayerType =
   | "primitive"
   | "sketch"
   | "hole";
+
+/**
+ * Layer types added through the layer-kind registry
+ * (lib/geometry/registry/layerKinds.ts). Empty here on purpose: a new kind
+ * adds itself from its own file by declaration merging, so this file is not
+ * edited for it.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface ExtensionLayerMap {}
+
+/** A layer of any registered extension kind (`never` while there are none). */
+export type ExtensionLayer = ExtensionLayerMap[keyof ExtensionLayerMap];
+
+export type LayerType = BuiltinLayerType | keyof ExtensionLayerMap;
 
 /**
  * How a shape layer participates in the printable result while in
@@ -436,7 +450,11 @@ export type DesignLayer =
   | ImportedMeshLayer
   | PrimitiveLayer
   | SketchLayer
-  | HoleLayer;
+  | HoleLayer
+  | ExtensionLayer;
+
+/** The layers the editor's own switches handle, without extension kinds. */
+export type BuiltinLayer = Exclude<DesignLayer, ExtensionLayer>;
 
 /** Layers that produce a printable body of their own. */
 export type ShapeLayer = Exclude<DesignLayer, HoleLayer>;

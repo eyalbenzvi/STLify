@@ -9,7 +9,8 @@
  */
 
 import { buildCost, buildQuantities, partShare } from "@/lib/mjf/cost";
-import type { MjfCostRates, MjfMachineProfile, MjfMaterialProfile, MjfNestSettings } from "@/lib/mjf/profiles";
+import type { MjfCostRates, MjfMachineProfile, MjfMaterialProfile } from "@/lib/mjf/profiles";
+import type { MjfNestSettings } from "./settings";
 import { meshDataBounds } from "@/lib/geometry/meshData";
 import { HE } from "@/lib/mjf/hebrew";
 import type { BuildResult, NestPart, NestResult } from "./types";
@@ -78,6 +79,12 @@ export interface ReportContext {
   thumbnailOf?: (partId: string) => string | null;
   /** Copies of a part ordered in total, to print "8 of 10". */
   orderedOf?: (partId: string) => number;
+  /**
+   * Further sections, appended after the unpacking map in the order given.
+   * Each is a ready HTML fragment (typically `<h2>…</h2>` plus content) and
+   * is inserted AS IS — the caller escapes any text it puts in.
+   */
+  extraReportSections?: string[];
 }
 
 /** Identifier of one build: job name plus build number. */
@@ -305,6 +312,6 @@ ${orderBlocks}
 ${unplaced}
 <h2>מפת פריקה</h2>
 <p class="note">מבט מלמעלה, מהשכבה העליונה כלפי מטה. כל חלק מופיע ברצועה שבה נמצא הקצה העליון שלו. המספרים תואמים לעמודת index בקובץ המיקומים.</p>
-${unpackMap(build, ctx, colorOf, 40)}
+${unpackMap(build, ctx, colorOf, 40)}${(ctx.extraReportSections ?? []).map((section) => `\n${section}`).join("")}
 </body></html>`;
 }

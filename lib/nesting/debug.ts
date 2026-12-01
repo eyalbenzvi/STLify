@@ -19,7 +19,8 @@ import { meshDataToBinaryStl } from "@/lib/export/stlData";
 import { createZip, type ZipEntry } from "@/lib/export/zip";
 import type { MeshData } from "@/lib/geometry/meshData";
 import { meshDataBounds, meshDataTriangleCount, meshDataVolume } from "@/lib/geometry/meshData";
-import type { MjfMachineProfile, MjfNestSettings } from "@/lib/mjf/profiles";
+import type { MjfMachineProfile } from "@/lib/mjf/profiles";
+import type { MjfNestSettings } from "./settings";
 import type { NestPart, NestResult } from "./types";
 
 export const NEST_DEBUG_FORMAT = "stlify-nest-debug/1";

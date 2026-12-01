@@ -31,8 +31,13 @@ import { roundEdges, shellSolid, type RoundingScope, type RoundingStyle } from "
 import { latticeFill, type LatticeKind } from "./operations/lattice";
 import { OpError } from "./operations/layerOps";
 import { isotropicRemesh } from "./operations/remesh";
+import {
+  findModifierKind,
+  MODIFIER_KINDS as EXTENSION_MODIFIER_KINDS,
+  type ExtensionModifierShape,
+} from "./registry/modifierKinds";
 
-export type ModifierKind =
+export type BuiltinModifierKind =
   | "fillet"
   | "shell"
   | "twist"
@@ -43,6 +48,17 @@ export type ModifierKind =
   | "remesh"
   | "simplify"
   | "smooth";
+
+/**
+ * Modifier kinds added through the modifier-kind registry
+ * (./registry/modifierKinds.ts), keyed by kind, valued by the modifier's
+ * parameters. Empty here on purpose: a new kind adds itself from its own
+ * file by declaration merging, so this file is not edited for it.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface ExtensionModifierMap {}
+
+export type ModifierKind = BuiltinModifierKind | keyof ExtensionModifierMap;
 
 interface ModifierCommon {
   /** Stable id, so the UI can reorder without remounting. */
@@ -84,9 +100,10 @@ export type Modifier = ModifierCommon &
     | { kind: "remesh"; targetEdgeMm: number; iterations: number; featureAngleDeg: number }
     | { kind: "simplify"; toleranceMm: number }
     | { kind: "smooth"; minSharpAngleDeg: number; refineEdgeMm: number }
+    | ExtensionModifierMap[keyof ExtensionModifierMap]
   );
 
-export const MODIFIER_NAMES_HE: Record<ModifierKind, string> = {
+const BUILTIN_MODIFIER_NAMES_HE: Record<BuiltinModifierKind, string> = {
   fillet: "עיגול קצוות",
   shell: "קליפה",
   twist: "פיתול",
@@ -98,6 +115,20 @@ export const MODIFIER_NAMES_HE: Record<ModifierKind, string> = {
   simplify: "פישוט",
   smooth: "החלקה",
 };
+
+/**
+ * Names of every modifier kind: the built-in ones plus whatever the registry
+ * holds (see ./registry/modifierKinds.ts).
+ */
+export const MODIFIER_NAMES_HE: Record<ModifierKind, string> = {
+  ...BUILTIN_MODIFIER_NAMES_HE,
+  ...Object.fromEntries(EXTENSION_MODIFIER_KINDS.map((kind) => [kind.kind, kind.nameHe])),
+} as Record<ModifierKind, string>;
+
+/** Kinds from the registry, in registration order, for the "add" menu. */
+export const EXTENSION_MODIFIER_KIND_NAMES: readonly ModifierKind[] = EXTENSION_MODIFIER_KINDS.map(
+  (kind) => kind.kind as ModifierKind
+);
 
 /** A short Hebrew summary of a modifier's settings, for the stack list. */
 export function describeModifier(modifier: Modifier): string {
@@ -130,6 +161,11 @@ export function describeModifier(modifier: Modifier): string {
       return `סבילות ${modifier.toleranceMm} מ״מ`;
     case "smooth":
       return `זווית חדה ${modifier.minSharpAngleDeg}°`;
+    default: {
+      // Not a built-in kind: one from the modifier-kind registry.
+      const extension: ExtensionModifierShape = modifier;
+      return findModifierKind(extension.kind)?.describe(extension) ?? "";
+    }
   }
 }
 
@@ -270,11 +306,27 @@ function applyOne(
       return solid.simplify(modifier.toleranceMm);
     case "smooth":
       return solid.smoothOut(modifier.minSharpAngleDeg, 0, modifier.refineEdgeMm);
+    default: {
+      // Not a built-in kind: one from the modifier-kind registry.
+      const extension: ExtensionModifierShape = modifier;
+      const definition = findModifierKind(extension.kind);
+      if (!definition) throw new Error(`Unknown modifier kind: ${extension.kind}`);
+      return definition.apply(kernel, solid, extension, warningsHe, context);
+    }
   }
 }
 
 /** A new modifier of the given kind with sensible defaults. */
 export function defaultModifier(kind: ModifierKind, id: string): Modifier {
+  if (!Object.prototype.hasOwnProperty.call(BUILTIN_MODIFIER_NAMES_HE, kind)) {
+    const extension = findModifierKind(kind);
+    if (!extension) throw new Error(`Unknown modifier kind: ${kind}`);
+    return { ...extension.createDefault(), id, enabled: true } as Modifier;
+  }
+  return defaultBuiltinModifier(kind as BuiltinModifierKind, id);
+}
+
+function defaultBuiltinModifier(kind: BuiltinModifierKind, id: string): Modifier {
   switch (kind) {
     case "fillet":
       return { id, enabled: true, kind, sizeMm: 1, style: "fillet", scope: "convex" };

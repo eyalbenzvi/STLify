@@ -20,6 +20,7 @@ import type {
 } from "@/types/design";
 import { getPrintabilityProfile } from "@/types/profiles";
 import { expressionDependencies } from "./expression";
+import { findLayerKind } from "./registry/layerKinds";
 import { DEFAULT_LIMITS, PARAM_RANGES, type ValidationIssue, type ValidationResult } from "./types";
 
 export { DEFAULT_LIMITS, PARAM_RANGES };
@@ -97,6 +98,12 @@ export function validateDocument(document: DesignDocument): ValidationResult {
         break;
       case "importedMesh":
         break; // geometric checks happen at build/analysis time
+      default: {
+        // Not a built-in type: an extension kind from the layer-kind registry.
+        const extension: { type: string } = layer;
+        const kind = findLayerKind(extension.type);
+        if (kind?.validate) issues.push(...kind.validate(layer, document));
+      }
     }
     validateTransform(layer, issues);
     validateBindings(layer, document, issues);
