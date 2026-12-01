@@ -100,6 +100,7 @@ import { SubObjectPanel } from "@/components/editor/SubObjectPanel";
 import { CalibrationPanel, CustomPrinterPanel } from "@/components/editor/CalibrationPanel";
 import { JobProgressOverlay } from "@/components/editor/JobProgressOverlay";
 import { EditorHeader } from "@/components/editor/EditorHeader";
+import { SketchModeHost } from "@/components/editor/sketch/SketchModeHost";
 import {
   HistoryPanel,
   MemoryPanel,
@@ -1365,6 +1366,9 @@ function EditorInner() {
           )}
         </section>
       </main>
+
+      {/* Sketch mode (WP-E1): a full-screen workspace, opened from its own store. */}
+      <SketchModeHost />
 
       {/* Dialogs */}
       <MessageDialog message={message} onClose={() => setMessage(null)} />

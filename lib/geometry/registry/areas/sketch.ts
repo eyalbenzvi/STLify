@@ -5,8 +5,9 @@
  * import cycles. Only this area's owner edits this file.
  */
 
+import { constraintSketchLayerKind } from "@/lib/sketch/sketchLayer";
 import type { RegisteredLayerKind, RegisteredModifierKind } from "../define";
 
-export const sketchLayerKinds: RegisteredLayerKind[] = [];
+export const sketchLayerKinds: RegisteredLayerKind[] = [constraintSketchLayerKind];
 
 export const sketchModifierKinds: RegisteredModifierKind[] = [];

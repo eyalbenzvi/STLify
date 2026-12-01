@@ -7,6 +7,9 @@
  * See ./registry.ts. Only this area's owner edits this file.
  */
 
+import { SketchLayerProps } from "@/components/editor/sketch/SketchLayerProps";
 import type { LayerKindPanels } from "./registry";
 
-export const sketchLayerPanels: LayerKindPanels = {};
+export const sketchLayerPanels: LayerKindPanels = {
+  csketch: SketchLayerProps,
+};
