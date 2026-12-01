@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import type { MechCandidate } from "@/lib/geometry/jobs/groups/operations";
 import { DesktopOnlyLine, MechButton, MechNumber, MechSelect } from "./fields";
 import { subscribeMechPick } from "./pickBus";
+import { clearPickMarkers, setPickMarkers } from "./pickMarkers";
 import { ProposalCard } from "./ProposalCard";
 import type { MechToolProps } from "./toolProps";
 import { pickFields, useMechFeature } from "./useMechFeature";
@@ -22,6 +23,12 @@ export function ChamferTool({ target, document, dispatch, jobs, pickArmed, isDes
   const [scope, setScope] = useState<Scope>("all");
   const [distance, setDistance] = useState(1);
   const [picks, setPicks] = useState<Record<string, number>[]>([]);
+  /** The same picks as the viewport reported them, for the marks. */
+  const [marks, setMarks] = useState<[number, number, number][]>([]);
+  useEffect(() => {
+    setPickMarkers(marks);
+  }, [marks]);
+  useEffect(() => clearPickMarkers, []);
   const [waiting, setWaiting] = useState(false);
   const [noteHe, setNoteHe] = useState<string | null>(null);
   const armed = waiting && pickArmed;
@@ -37,6 +44,7 @@ export function ChamferTool({ target, document, dispatch, jobs, pickArmed, isDes
       }
       setNoteHe(null);
       setPicks((current) => (current.length >= 24 ? current : [...current, pickFields(target.part, pick)]));
+      setMarks((current) => (current.length >= 24 ? current : [...current, [pick.point.x, pick.point.y, pick.point.z]]));
       feature.markChanged();
     });
   }, [armed, target, feature]);
@@ -120,6 +128,7 @@ export function ChamferTool({ target, document, dispatch, jobs, pickArmed, isDes
                     className="rounded px-1 text-slate-500 hover:bg-slate-200"
                     onClick={() => {
                       setPicks((current) => current.filter((_, i) => i !== index));
+                      setMarks((current) => current.filter((_, i) => i !== index));
                       feature.markChanged();
                     }}
                   >
@@ -146,6 +155,7 @@ export function ChamferTool({ target, document, dispatch, jobs, pickArmed, isDes
           // The picked edges are consumed: left in the list they would be
           // proposed again, on edges that no longer exist.
           setPicks([]);
+          setMarks([]);
           feature.apply("שיפוע קצוות", (result) => {
             if (!picking) return `כל הקצוות החיצוניים החדים שופעו במרחק ${distance} מ״מ.`;
             const total = result.applied.length + result.skipped.length;

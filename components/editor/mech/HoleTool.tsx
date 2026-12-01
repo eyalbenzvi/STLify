@@ -22,6 +22,7 @@ import { HOLE_WIZARD_DEFAULTS, holeSpecOf, type HoleWizardParams } from "@/lib/g
 import { MechButton, MechNumber, MechSelect, RefusalNotice } from "./fields";
 import { resetInsertVendors, saveInsertVendors, useInsertVendors } from "./insertTable";
 import { subscribeMechPick } from "./pickBus";
+import { clearPickMarkers, setPickMarkers } from "./pickMarkers";
 import { ProposalCard } from "./ProposalCard";
 import type { MechToolProps } from "./toolProps";
 import { pickFields, useMechFeature } from "./useMechFeature";
@@ -59,12 +60,16 @@ export function HoleTool(props: MechToolProps) {
         return;
       }
       setForm((current) => ({ ...current, ...pickFields(target.part, pick), u: 0, v: 0 }));
+      setPickMarkers([[pick.point.x, pick.point.y, pick.point.z]]);
       setPickNoteHe(null);
       setWaiting(false);
       feature.markChanged();
       dispatch({ type: "ui/setTool", tool: "select" });
     });
   }, [armed, target, dispatch, feature]);
+
+  // The mark belongs to this open tool.
+  useEffect(() => clearPickMarkers, []);
 
   const picked = Math.hypot(form.nx, form.ny, form.nz) > 0.5;
   const holeType = form.holeType as HoleType;
@@ -215,13 +220,17 @@ export function HoleTool(props: MechToolProps) {
         feature={feature}
         blockedHe={blockedHe}
         onPreview={() => void feature.preview({ ...candidate })}
-        onApply={() => feature.apply("הוספת חור", () => `החור נוסף: ${summaryHe ?? ""}.`)}
+        onApply={() => {
+          clearPickMarkers();
+          feature.apply("הוספת חור", () => `החור נוסף: ${summaryHe ?? ""}.`);
+        }}
         onFix={(patch) => change(patch as Partial<HoleWizardParams>)}
         afterDone={
           <MechButton
             testId="editor-hole-again"
             onClick={() => {
               setForm((current) => ({ ...current, nx: 0, ny: 0, nz: 0, u: 0, v: 0 }));
+              clearPickMarkers();
               feature.discard();
             }}
           >

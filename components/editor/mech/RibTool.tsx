@@ -9,6 +9,7 @@ import { useEffect, useState } from "react";
 import { RIB_DEFAULTS, type RibParams } from "@/lib/geometry/operations/mechKinds";
 import { DesktopOnlyLine, MechButton, MechNumber } from "./fields";
 import { subscribeMechPick } from "./pickBus";
+import { clearPickMarkers, setPickMarkers } from "./pickMarkers";
 import { ProposalCard } from "./ProposalCard";
 import type { MechToolProps } from "./toolProps";
 import { pickToLocal, useMechFeature } from "./useMechFeature";
@@ -20,6 +21,11 @@ export function RibTool({ target, document, dispatch, jobs, pickArmed, isDesktop
   const [form, setForm] = useState<RibParams>(RIB_DEFAULTS);
   /** How many of the two points are set. */
   const [points, setPoints] = useState(0);
+  const [marks, setMarks] = useState<[number, number, number][]>([]);
+  useEffect(() => {
+    setPickMarkers(marks, true);
+  }, [marks]);
+  useEffect(() => clearPickMarkers, []);
   const [waiting, setWaiting] = useState(false);
   const [noteHe, setNoteHe] = useState<string | null>(null);
   const armed = waiting && pickArmed;
@@ -44,9 +50,11 @@ export function RibTool({ target, document, dispatch, jobs, pickArmed, isDesktop
           nz: round(normal.z),
         }));
         setPoints(1);
+        setMarks([[pick.point.x, pick.point.y, pick.point.z]]);
       } else {
         setForm((current) => ({ ...current, bx: round(point.x), by: round(point.y), bz: round(point.z) }));
         setPoints(2);
+        setMarks((current) => [...current.slice(0, 1), [pick.point.x, pick.point.y, pick.point.z]]);
         setWaiting(false);
         dispatch({ type: "ui/setTool", tool: "select" });
       }
@@ -77,6 +85,7 @@ export function RibTool({ target, document, dispatch, jobs, pickArmed, isDesktop
                 dispatch({ type: "ui/setTool", tool: "select" });
               } else {
                 setPoints(0);
+                setMarks([]);
                 setWaiting(true);
                 feature.markChanged();
                 dispatch({ type: "ui/setTool", tool: "opPick" });
@@ -102,7 +111,10 @@ export function RibTool({ target, document, dispatch, jobs, pickArmed, isDesktop
         feature={feature}
         blockedHe={points < 2 ? "בחרו שתי נקודות על פאה ישרה" : null}
         onPreview={() => void feature.preview({ ...form })}
-        onApply={() => feature.apply("הוספת צלע", () => "הצלע אוחדה לגוף.")}
+        onApply={() => {
+          setMarks([]);
+          feature.apply("הוספת צלע", () => "הצלע אוחדה לגוף.");
+        }}
         onFix={(patch) => change(patch as Partial<RibParams>)}
       />
     </div>

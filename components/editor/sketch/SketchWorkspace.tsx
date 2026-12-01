@@ -127,6 +127,8 @@ export function SketchWorkspace({ session }: { session: SketchSession }) {
     planeOffsetMm: existing?.planeOffsetMm ?? 0,
   }));
   const [past, setPast] = useState<Draft[]>([]);
+  /** Undone steps, newest last; any new step empties it. */
+  const [future, setFuture] = useState<Draft[]>([]);
   const [planeChosen, setPlaneChosen] = useState(existing !== null);
   const [tool, setTool] = useState<SketchTool>("select");
   const [pending, setPending] = useState<PointSpec[]>([]);
@@ -158,6 +160,7 @@ export function SketchWorkspace({ session }: { session: SketchSession }) {
 
   const commit = (next: Draft) => {
     setPast((p) => [...p.slice(-99), draft]);
+    setFuture([]);
     setDraft(next);
   };
   const commitSketch = (next: SketchData) => commit({ ...draft, sketch: next });
@@ -166,7 +169,20 @@ export function SketchWorkspace({ session }: { session: SketchSession }) {
     const previous = past[past.length - 1];
     if (!previous) return;
     setPast(past.slice(0, -1));
+    setFuture((f) => [...f, draft]);
     setDraft(previous);
+    setPending([]);
+    setSelection([]);
+    setNotice(null);
+    setHighlight([]);
+  };
+
+  const redo = () => {
+    const next = future[future.length - 1];
+    if (!next) return;
+    setFuture(future.slice(0, -1));
+    setPast((p) => [...p.slice(-99), draft]);
+    setDraft(next);
     setPending([]);
     setSelection([]);
     setNotice(null);
@@ -487,6 +503,11 @@ export function SketchWorkspace({ session }: { session: SketchSession }) {
       const typing = target !== null && (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA");
       if (typing || !isDesktop || !planeChosen) return;
       const key = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && (key === "y" || (key === "z" && event.shiftKey))) {
+        event.preventDefault();
+        redo();
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && key === "z") {
         event.preventDefault();
         undo();
@@ -703,6 +724,9 @@ export function SketchWorkspace({ session }: { session: SketchSession }) {
                     <button type="button" data-testid="editor-sketch-undo" disabled={past.length === 0} className={smallButton} onClick={undo}>
                       בטל צעד
                     </button>
+                    <button type="button" data-testid="editor-sketch-redo" disabled={future.length === 0} className={smallButton} onClick={redo} title="Ctrl+Y">
+                      בצע שוב
+                    </button>
                   </div>
                   <p className="mt-1 text-[11px] text-slate-500" data-testid="editor-sketch-selection">
                     {selection.length === 0
@@ -867,7 +891,10 @@ export function SketchWorkspace({ session }: { session: SketchSession }) {
               onCanvasPoint={handleCanvasPoint}
               onPick={handlePick}
               onClearSelection={() => setSelection([])}
-              onDragStart={() => setPast((p) => [...p.slice(-99), draft])}
+              onDragStart={() => {
+                setPast((p) => [...p.slice(-99), draft]);
+                setFuture([]);
+              }}
               onDrag={(pointId, x, y) => setDraft((d) => ({ ...d, sketch: movePoint(d.sketch, pointId, x, y) }))}
               onEditDimension={openExistingDimension}
               onEntityDoubleClick={(id) => openDimensionEditor([id])}

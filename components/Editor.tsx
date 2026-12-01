@@ -96,6 +96,7 @@ import { ToolsPanel } from "@/components/editor/ToolsPanel";
 import { DrawingDialog } from "@/components/editor/DrawingDialog";
 import { MechanicalDesignPanel } from "@/components/editor/mech/MechanicalDesignPanel";
 import { publishMechPick } from "@/components/editor/mech/pickBus";
+import { usePickMarkers } from "@/components/editor/mech/pickMarkers";
 import { isConstraintSketchLayer } from "@/lib/sketch/sketchLayer";
 import { sketchPolylines } from "@/lib/sketch/sketchOutline";
 import { deleteParameter, parameterNameProblem, parameterUsage, renameParameter } from "@/lib/sketch/parameterEdit";
@@ -975,6 +976,7 @@ function EditorInner() {
     ? { min: selectedParts[0].stats.bounds.min.z, max: selectedParts[0].stats.bounds.max.z }
     : null;
 
+  const pickMarkers = usePickMarkers();
   // A dimensioned sketch has no body: show its outline while it is selected.
   const sketchReferenceLines = useMemo(
     () => selectedLayers.filter(isConstraintSketchLayer).flatMap((layer) => sketchPolylines(layer)),
@@ -1336,6 +1338,7 @@ function EditorInner() {
           >
           <SceneView
             referenceLines={sketchReferenceLines}
+            pickMarkers={pickMarkers}
             document={doc}
             parts={build.parts}
             selection={selection}
