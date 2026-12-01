@@ -7,6 +7,7 @@
  * lives in lib/geometry/analysis/.
  */
 
+import { readBindingPath } from "./bindingPaths";
 import type {
   BaseLayer,
   DesignDocument,
@@ -144,7 +145,8 @@ function validateBindings(
   for (const [field, expression] of Object.entries(bindings)) {
     if (!expression || !expression.trim()) continue;
 
-    if (typeof record[field] !== "number") {
+    // A top-level field, or a dotted path into the layer (bindingPaths.ts).
+    if (typeof readBindingPath(record, field) !== "number") {
       issues.push({
         code: "binding/unknown-field",
         severity: "warning",

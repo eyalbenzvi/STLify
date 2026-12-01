@@ -100,6 +100,9 @@ import { SubObjectPanel } from "@/components/editor/SubObjectPanel";
 import { CalibrationPanel, CustomPrinterPanel } from "@/components/editor/CalibrationPanel";
 import { JobProgressOverlay } from "@/components/editor/JobProgressOverlay";
 import { EditorHeader } from "@/components/editor/EditorHeader";
+import { SketchModeHost } from "@/components/editor/sketch/SketchModeHost";
+import { TimelineSection } from "@/components/editor/sketch/TimelinePanel";
+import { ConfigurationsPanel } from "@/components/editor/sketch/ConfigurationsPanel";
 import {
   HistoryPanel,
   MemoryPanel,
@@ -1061,6 +1064,8 @@ function EditorInner() {
             />
           </Section>
 
+          <TimelineSection issues={build.buildResult?.issues ?? []} building={build.status === "building"} />
+
           {singleSelectedLayer && (
             <Section title={`מאפיינים — ${singleSelectedLayer.name}`}>
               <PropertiesPanel
@@ -1174,6 +1179,7 @@ function EditorInner() {
               errors={parameterTable.errors}
               onChange={handleParametersChange}
             />
+            <ConfigurationsPanel />
           </Section>
 
           <Section title="היסטוריה">
@@ -1365,6 +1371,9 @@ function EditorInner() {
           )}
         </section>
       </main>
+
+      {/* Sketch mode (WP-E1): a full-screen workspace, opened from its own store. */}
+      <SketchModeHost />
 
       {/* Dialogs */}
       <MessageDialog message={message} onClose={() => setMessage(null)} />

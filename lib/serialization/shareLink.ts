@@ -71,6 +71,31 @@ function fromBase64Url(text: string): Uint8Array {
 }
 
 /**
+ * Why a design did not fit into a link, in words. Constraint sketches carry
+ * every point, entity and constraint, so they outgrow the cap quickly; the
+ * person is told that, and what to do instead, rather than getting nothing.
+ */
+export function shareTooLongReasonHe(document: DesignDocument, encodedLength?: number): string {
+  const limit = SHARE_MAX_URL_LENGTH.toLocaleString("en-US");
+  const size = encodedLength ? ` (הקישור היה יוצא ${encodedLength.toLocaleString("en-US")} תווים)` : "";
+  const hasSketch = document.layers.some((layer) => (layer as { type: string }).type === "csketch");
+  return hasSketch
+    ? `הסקיצה גדולה מדי לקישור שיתוף (מעל ${limit} תווים)${size}. שמרו כקובץ עיצוב ושלחו אותו.`
+    : `העיצוב גדול מדי לקישור שיתוף (מעל ${limit} תווים)${size}. שמרו כקובץ עיצוב ושלחו אותו.`;
+}
+
+export type ShareEncodeResult = { ok: true; hash: string } | { ok: false; reasonHe: string; length: number };
+
+/** Like `encodeShareHash`, but a link that is too long comes back with the reason. */
+export async function encodeShareHashExplained(document: DesignDocument): Promise<ShareEncodeResult> {
+  const json = serializeDesignFile(document);
+  const compressed = await pipeThrough(new TextEncoder().encode(json), new CompressionStream("deflate-raw"));
+  const hash = SHARE_HASH_PREFIX + toBase64Url(compressed);
+  if (hash.length <= SHARE_MAX_URL_LENGTH) return { ok: true, hash };
+  return { ok: false, length: hash.length, reasonHe: shareTooLongReasonHe(document, hash.length) };
+}
+
+/**
  * Encode the design into a URL hash fragment ("#d=...").
  * Returns null when the encoded link would be too long.
  */

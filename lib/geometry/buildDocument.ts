@@ -43,6 +43,18 @@ import {
 } from "./meshData";
 import { matrix4ToManifoldMat4, transformToMatrix4 } from "./transform";
 import { resolveParameters, resolveBinding } from "./expression";
+import { readBindingPath, writeBindingPath } from "./bindingPaths";
+import {
+  FeatureError,
+  RESOLVED_INPUTS_KEY,
+  TIMELINE_FAILED_CODE,
+  TIMELINE_NOT_BUILT_CODE,
+  dependenciesOf,
+  isFeatureLayer,
+  rolledBackIds,
+  timelineOrder,
+  type ResolvedInput,
+} from "@/lib/sketch/timeline";
 import {
   clearanceForFit,
   documentNozzleDiameterMm,
@@ -128,6 +140,12 @@ export interface BuildDocumentOptions {
 const MIN_WALL_HORIZONTAL_FRACTION = 0.05;
 const SAME_WALL_DIRECTION_DOT = 0.999;
 
+/**
+ * A cut that changes the body's volume by less than this fraction did not
+ * touch it; the user is told rather than left wondering.
+ */
+const CUT_NO_EFFECT_FRACTION = 1e-9;
+
 /** Floor on the compensation height, so a zero never divides the falloff. */
 const MIN_ELEPHANT_FOOT_HEIGHT_MM = 0.05;
 
@@ -142,6 +160,10 @@ const LAYER_BUILD_PROGRESS_SPAN = 0.55;
 export interface BuildStats {
   layersBuilt: number;
   layersFromCache: number;
+  /** Bodies whose merged features (add / cut) were recomputed. */
+  mergesBuilt?: number;
+  /** Bodies whose merged result was reused unchanged. */
+  mergesFromCache?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -178,10 +200,26 @@ interface LayerCacheEntry {
 
 const layerSolidCache = new Map<string, LayerCacheEntry>();
 
+/**
+ * Cache of bodies AFTER their merged features (extrude-add, extrude-cut…),
+ * keyed by the id of the layer that owns the body. The key chains the
+ * owner's content hash with every merged feature's hash, mode and relative
+ * placement, so the booleans rerun only when one of those changed.
+ */
+interface MergedBodyCacheEntry {
+  key: string;
+  solid: Solid;
+  issues: ModelIssue[];
+}
+
+const mergedBodyCache = new Map<string, MergedBodyCacheEntry>();
+
 /** Dispose and forget every cached layer solid (tests, memory pressure). */
 export function clearLayerSolidCache(): void {
   for (const entry of layerSolidCache.values()) entry.solid.dispose();
   layerSolidCache.clear();
+  for (const entry of mergedBodyCache.values()) entry.solid.dispose();
+  mergedBodyCache.clear();
 }
 
 /** JSON.stringify with sorted object keys, so hashes are order-stable. */
@@ -215,8 +253,19 @@ function layerContentHash(
     locked,
     previewOpacity,
     facePaint,
+    // Placement of the finished body, like the transform: assembly-stage.
+    mergeInto,
+    // The resolved inputs are folded in by their own content hashes, which
+    // is what makes an upstream change invalidate exactly its dependents.
+    [RESOLVED_INPUTS_KEY]: resolvedInputs,
     ...content
   } = resolvedLayer as ShapeLayer & Record<string, unknown>;
+  // A cut "through all" builds a different tool than an add, so the mode
+  // (but not the target) is part of the geometry.
+  const mergeMode = (mergeInto as DesignLayer["mergeInto"])?.mode ?? null;
+  const upstream = Array.isArray(resolvedInputs)
+    ? (resolvedInputs as ResolvedInput[]).map((input) => input.hash)
+    : [];
   void transform;
   void pivot;
   void parentId;
@@ -224,7 +273,10 @@ function layerContentHash(
   void locked;
   void previewOpacity;
   void facePaint;
-  return stableStringify({ content, effectiveCombine, nozzleDiameterMm });
+  if (upstream.length === 0 && mergeMode === null) {
+    return stableStringify({ content, effectiveCombine, nozzleDiameterMm });
+  }
+  return stableStringify({ content, effectiveCombine, nozzleDiameterMm, upstream, mergeMode });
 }
 
 export function findBaseLayer(document: DesignDocument): BaseLayer | null {
@@ -341,13 +393,38 @@ function inlayClearanceMm(document: DesignDocument): number {
   return getPrintabilityProfile(document.printabilityProfileId).clearanceMm;
 }
 
+function failureDetail(err: unknown): string {
+  return err instanceof LayerBuildError || err instanceof FeatureError
+    ? err.messageHe
+    : err instanceof Error
+      ? err.message
+      : String(err);
+}
+
+/** A timeline feature that failed: named, critical, and tied to its layer. */
+function timelineFailure(layer: DesignLayer, detailHe: string): ModelIssue {
+  return {
+    code: TIMELINE_FAILED_CODE,
+    severity: "critical",
+    titleHe: `'${layer.name}' נכשל`,
+    detailHe,
+    actionHe: "תקנו את הפעולה בציר הזמן, או החזירו את הערך הקודם (Ctrl+Z)",
+    layerId: layer.id,
+  };
+}
+
+function timelineNotBuilt(layer: DesignLayer, becauseOf: DesignLayer): ModelIssue {
+  return {
+    code: TIMELINE_NOT_BUILT_CODE,
+    severity: "warning",
+    titleHe: `'${layer.name}' לא נבנה`,
+    detailHe: `הפעולה '${becauseOf.name}' שלפניה בציר הזמן נכשלה, ולכן ציר הזמן נעצר שם.`,
+    layerId: layer.id,
+  };
+}
+
 function issueForLayerFailure(layer: DesignLayer, err: unknown): ModelIssue {
-  const detail =
-    err instanceof LayerBuildError
-      ? err.messageHe
-      : err instanceof Error
-        ? err.message
-        : String(err);
+  const detail = failureDetail(err);
   return {
     code: "layer/build-failed",
     severity: "critical",
@@ -366,20 +443,22 @@ function issueForLayerFailure(layer: DesignLayer, err: unknown): ModelIssue {
  * literal alone — the document keeps building and the parameters panel shows
  * the error.
  */
-function resolveLayer<T extends ShapeLayer>(layer: T, parameters: ReadonlyMap<string, number>): T {
+function resolveLayer<T extends DesignLayer>(layer: T, parameters: ReadonlyMap<string, number>): T {
   const bindings = layer.bindings;
   if (!bindings) return layer;
   const entries = Object.entries(bindings).filter(([, expr]) => expr && expr.trim());
   if (entries.length === 0) return layer;
 
-  const patched = { ...layer } as T & Record<string, unknown>;
+  let patched = layer;
   for (const [field, expression] of entries) {
-    const current = patched[field];
+    // `field` is a top-level field name or a dotted path into the layer
+    // (a modifier's field, a sketch dimension) — see ./bindingPaths.ts.
+    const current = readBindingPath(patched, field);
     if (typeof current !== "number") continue;
     const { value } = resolveBinding(expression, parameters, current);
-    patched[field] = value;
+    patched = writeBindingPath(patched, field, value);
   }
-  return patched as T;
+  return patched;
 }
 
 interface PartBody {
@@ -729,10 +808,24 @@ export async function buildDocument(
     }
   }
 
+  if (useCache) {
+    const liveIds = new Set(document.layers.map((l) => l.id));
+    for (const [id, entry] of mergedBodyCache) {
+      if (!liveIds.has(id)) {
+        entry.solid.dispose();
+        mergedBodyCache.delete(id);
+      }
+    }
+  }
+
   interface BuiltShape {
     layer: ShapeLayer;
     solid: Solid;
     effectiveCombine: EffectiveCombine;
+    /** Content hash of the layer's own solid (null with the cache off). */
+    hash: string | null;
+    /** Feature layers merged into this body. */
+    mergedLayerIds?: string[];
   }
   const built: BuiltShape[] = [];
 
@@ -750,7 +843,51 @@ export async function buildDocument(
     });
   }
 
-  const visibleLayers = document.layers.filter((l) => l.visible);
+  // ---- timeline ------------------------------------------------------------
+  // `document.layers` order is the timeline; layers are BUILT in dependency
+  // order (a layer after everything it is built from), which for a document
+  // without `inputs` is the document order unchanged.
+  const layerById = new Map(document.layers.map((l) => [l.id, l]));
+  const timeline = timelineOrder(document.layers);
+  const rolledBack = rolledBackIds(document);
+  /** The feature that stopped the timeline; later features are not built. */
+  let stoppedBy: DesignLayer | null = null;
+
+  /**
+   * A layer with its bindings applied and its inputs attached, plus the
+   * content hash of everything its solid depends on — its own content and,
+   * recursively, the content of what it is built from.
+   */
+  interface DescribedLayer {
+    resolved: DesignLayer;
+    hash: string;
+  }
+  const described = new Map<string, DescribedLayer>();
+  const describe = (layer: DesignLayer): DescribedLayer => {
+    const known = described.get(layer.id);
+    if (known) return known;
+    let resolved = resolveLayer(layer, parameters);
+    const inputIds = layer.inputs ?? [];
+    if (inputIds.length > 0) {
+      const inputs: ResolvedInput[] = inputIds.map((id) => {
+        const input = layerById.get(id);
+        // A layer on a cycle cannot be described without recursing forever.
+        if (!input || timeline.cyclicIds.has(id)) return { id, layer: null, hash: "missing" };
+        const upstream = describe(input);
+        return { id, layer: upstream.resolved, hash: upstream.hash };
+      });
+      resolved = { ...resolved, [RESOLVED_INPUTS_KEY]: inputs } as unknown as DesignLayer;
+    }
+    const combine = isShapeLayer(layer) ? effectiveCombineMode(document, layer) : "standalone";
+    const entry = {
+      resolved,
+      hash: layerContentHash(resolved as ShapeLayer, combine, nozzleDiameterMm),
+    };
+    described.set(layer.id, entry);
+    return entry;
+  };
+
+  const visibleLayers = timeline.order.filter((l) => l.visible);
   let layerIndex = 0;
   for (const layer of visibleLayers) {
     // Cancellation and progress live OUTSIDE the per-layer try: the catch
@@ -774,32 +911,52 @@ export async function buildDocument(
     }
     if (layer.type === "base" && document.baseMode === "baseless") continue;
     if (!isShapeLayer(layer)) continue;
+    // "Build up to here": everything after the marker is left out.
+    if (rolledBack.has(layer.id)) continue;
+    const isFeature = isFeatureLayer(layer);
+    if (isFeature) {
+      if (stoppedBy) {
+        issues.push(timelineNotBuilt(layer, stoppedBy));
+        continue;
+      }
+      const dependencyProblem = timeline.cyclicIds.has(layer.id)
+        ? "הפעולה תלויה בעצמה (הפניה מעגלית בין פעולות)."
+        : dependenciesOf(layer).some((id) => !layerById.has(id))
+          ? "השכבה שהפעולה נשענת עליה כבר אינה קיימת בעיצוב. הפעולה לא הוצמדה לשכבה אחרת."
+          : null;
+      if (dependencyProblem) {
+        issues.push(timelineFailure(layer, dependencyProblem));
+        stoppedBy = layer;
+        continue;
+      }
+    }
     const effectiveCombine = effectiveCombineMode(document, layer);
     try {
-      const resolved = resolveLayer(layer, parameters);
-      const hash = useCache
-        ? layerContentHash(resolved, effectiveCombine, nozzleDiameterMm)
-        : null;
+      const { resolved: resolvedLayer, hash: contentHash } = describe(layer);
+      const resolved = resolvedLayer as ShapeLayer;
+      const hash = useCache ? contentHash : null;
       if (hash) {
         const cached = layerSolidCache.get(layer.id);
         if (cached && cached.hash === hash) {
           // Hand out a DUPLICATE — assembly consumes what it is given, and
           // the stored handle must survive for the next build.
           issues.push(...cached.issues);
-          built.push({ layer, solid: cached.solid.duplicate(), effectiveCombine });
+          built.push({ layer, solid: cached.solid.duplicate(), effectiveCombine, hash });
           if (options.stats) options.stats.layersFromCache++;
           continue;
         }
       }
 
       const solid = await buildShapeLayerSolid(kernel, resolved, effectiveCombine);
-      if (options.stats) options.stats.layersBuilt++;
+      // Reference layers (a sketch) have no body: nothing was built.
       if (!solid) continue;
+      if (options.stats) options.stats.layersBuilt++;
       // Apply the re-editable modifier stack. Failures are reported as
       // issues but never abort the build: the document is rebuilt on every
       // keystroke, and a momentarily invalid parameter should surface a
       // message rather than blank the viewport.
-      const stack = layer.modifiers ?? [];
+      // The RESOLVED stack: a modifier field may be bound to an expression.
+      const stack = resolved.modifiers ?? [];
       let finalSolid = solid;
       const layerIssues: ModelIssue[] = [];
       if (stack.length > 0) {
@@ -826,9 +983,110 @@ export async function buildDocument(
           issues: layerIssues,
         });
       }
-      built.push({ layer, solid: finalSolid, effectiveCombine });
+      built.push({ layer, solid: finalSolid, effectiveCombine, hash });
     } catch (err) {
-      issues.push(issueForLayerFailure(layer, err));
+      if (isFeature) {
+        // A feature that cannot be built stops the timeline here: what comes
+        // after it was designed on top of it, and building it anyway would
+        // show a part that no longer matches its own history.
+        issues.push(timelineFailure(layer, failureDetail(err)));
+        stoppedBy = layer;
+      } else {
+        issues.push(issueForLayerFailure(layer, err));
+      }
+    }
+  }
+
+  // ---- merged features ------------------------------------------------------
+  // A feature with `mergeInto` is added to / cut from its target's body, in
+  // timeline order, and stops being a body of its own.
+  {
+    const ownerOf = (shape: BuiltShape): BuiltShape | "hidden" | null => {
+      const seen = new Set<string>([shape.layer.id]);
+      let targetId = shape.layer.mergeInto?.layerId;
+      while (targetId && !seen.has(targetId)) {
+        seen.add(targetId);
+        const target = layerById.get(targetId);
+        if (!target) return null;
+        if (!target.visible || rolledBack.has(target.id)) return "hidden";
+        if (!target.mergeInto) return built.find((b) => b.layer.id === targetId) ?? null;
+        targetId = target.mergeInto.layerId;
+      }
+      return null;
+    };
+    const mergesByOwner = new Map<BuiltShape, BuiltShape[]>();
+    const documentOrder = new Map(document.layers.map((l, index) => [l.id, index]));
+    const features = built
+      .filter((b) => b.layer.mergeInto)
+      .sort((a, b) => (documentOrder.get(a.layer.id) ?? 0) - (documentOrder.get(b.layer.id) ?? 0));
+    for (const feature of features) {
+      const owner = ownerOf(feature);
+      built.splice(built.indexOf(feature), 1);
+      if (owner === "hidden") {
+        // The body it works on is switched off, so the feature has nothing to do.
+        feature.solid.dispose();
+        continue;
+      }
+      if (!owner) {
+        feature.solid.dispose();
+        issues.push(
+          timelineFailure(feature.layer, "הגוף שהפעולה פועלת עליו לא נבנה, ולכן אין במה להוסיף או לחסר.")
+        );
+        continue;
+      }
+      const list = mergesByOwner.get(owner) ?? [];
+      list.push(feature);
+      mergesByOwner.set(owner, list);
+    }
+    for (const [owner, merges] of mergesByOwner) {
+      const ownerWorldInverse = layerWorldMatrix(document, owner.layer).invert();
+      const steps = merges.map((feature) => ({
+        feature,
+        mode: feature.layer.mergeInto!.mode,
+        relative: ownerWorldInverse.clone().multiply(layerWorldMatrix(document, feature.layer)),
+      }));
+      owner.mergedLayerIds = merges.map((feature) => feature.layer.id);
+      const key =
+        useCache && owner.hash && steps.every((step) => step.feature.hash)
+          ? stableStringify([
+              owner.hash,
+              steps.map((step) => [step.feature.hash, step.mode, step.relative.toArray()]),
+            ])
+          : null;
+      const cached = key ? mergedBodyCache.get(owner.layer.id) : undefined;
+      if (key && cached && cached.key === key) {
+        owner.solid.dispose();
+        for (const step of steps) step.feature.solid.dispose();
+        owner.solid = cached.solid.duplicate();
+        issues.push(...cached.issues);
+        if (options.stats) options.stats.mergesFromCache = (options.stats.mergesFromCache ?? 0) + 1;
+        continue;
+      }
+      const mergeIssues: ModelIssue[] = [];
+      for (const step of steps) {
+        const tool = step.feature.solid.transform(matrix4ToManifoldMat4(step.relative));
+        if (step.mode === "add") {
+          owner.solid = owner.solid.union(tool);
+          continue;
+        }
+        const before = owner.solid.volumeMm3();
+        owner.solid = owner.solid.subtract(tool);
+        if (Math.abs(before - owner.solid.volumeMm3()) <= CUT_NO_EFFECT_FRACTION * Math.max(before, 1)) {
+          mergeIssues.push({
+            code: "timeline/cut-no-effect",
+            severity: "warning",
+            titleHe: `'${step.feature.layer.name}' אינו משנה דבר`,
+            detailHe: "החיסור אינו נוגע בגוף, ולכן לא ישנה דבר.",
+            layerId: step.feature.layer.id,
+          });
+        }
+      }
+      issues.push(...mergeIssues);
+      if (options.stats) options.stats.mergesBuilt = (options.stats.mergesBuilt ?? 0) + 1;
+      if (key) {
+        mergedBodyCache.get(owner.layer.id)?.solid.dispose();
+        mergedBodyCache.set(owner.layer.id, { key, solid: owner.solid.duplicate(), issues: mergeIssues });
+      }
     }
   }
 
@@ -869,7 +1127,7 @@ export async function buildDocument(
       // Combined part in the BASE's local frame: base at identity, anchored
       // layers at translate(0,0,thickness) · ownTransform.
       let combined = base.solid;
-      const combinedLayerIds = [base.layer.id];
+      const combinedLayerIds = [base.layer.id, ...(base.mergedLayerIds ?? [])];
       for (const b of built) {
         if (b === base || b.effectiveCombine === "standalone") continue;
         const anchor = new THREE.Matrix4()
@@ -898,7 +1156,7 @@ export async function buildDocument(
           b.effectiveCombine === "raised"
             ? combined.union(positioned)
             : combined.subtract(positioned);
-        combinedLayerIds.push(b.layer.id);
+        combinedLayerIds.push(b.layer.id, ...(b.mergedLayerIds ?? []));
       }
       bodies.push({
         primary: base.layer,
@@ -912,14 +1170,14 @@ export async function buildDocument(
           bodies.push({
             primary: b.layer,
             solid: b.solid,
-            layerIds: [b.layer.id],
+            layerIds: [b.layer.id, ...(b.mergedLayerIds ?? [])],
             nameHe: b.layer.name,
           });
         } else if (b.effectiveCombine === "inlay") {
           bodies.push({
             primary: b.layer,
             solid: b.solid,
-            layerIds: [b.layer.id],
+            layerIds: [b.layer.id, ...(b.mergedLayerIds ?? [])],
             nameHe: `${b.layer.name} (שיבוץ)`,
           });
         }
@@ -929,7 +1187,7 @@ export async function buildDocument(
         bodies.push({
           primary: b.layer,
           solid: b.solid,
-          layerIds: [b.layer.id],
+          layerIds: [b.layer.id, ...(b.mergedLayerIds ?? [])],
           nameHe: b.layer.name,
         });
       }

@@ -27,7 +27,7 @@ import {
 } from "@/lib/serialization/crashRecovery";
 import {
   decodeShareHash,
-  encodeShareHash,
+  encodeShareHashExplained,
   SHARE_HASH_PREFIX,
   shareLinkEligibility,
 } from "@/lib/serialization/shareLink";
@@ -160,15 +160,12 @@ export function useSessionPersistence({
       return;
     }
     void runOp("יצירת קישור שיתוף", async () => {
-      const hash = await encodeShareHash(doc);
-      if (!hash) {
-        showMessage({
-          titleHe: "שיתוף בקישור",
-          bodyHe: "העיצוב גדול מדי לקישור — יש לשתף כקובץ עיצוב",
-          kind: "info",
-        });
+      const encoded = await encodeShareHashExplained(doc);
+      if (!encoded.ok) {
+        showMessage({ titleHe: "שיתוף בקישור", bodyHe: encoded.reasonHe, kind: "info" });
         return;
       }
+      const hash = encoded.hash;
       await navigator.clipboard.writeText(
         `${window.location.origin}${window.location.pathname}${hash}`
       );

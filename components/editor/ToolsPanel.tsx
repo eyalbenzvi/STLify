@@ -14,6 +14,7 @@ import { NumberField } from "@/components/ui/NumberField";
 import { ToggleGroup } from "@/components/ui/ToggleGroup";
 import type { Axis } from "@/types/design";
 import type { EditorTool, SnapSettings } from "./store";
+import { SketchFeatureTools } from "./sketch/FeatureForms";
 
 export interface ToolsPanelProps {
   tool: EditorTool;
@@ -313,6 +314,9 @@ export function ToolsPanel(props: ToolsPanelProps) {
           <ToolButton label="תיקון רשת" disabled={selectedMeshCount !== 1 || busy} disabledReasonHe={selectedMeshCount !== 1 ? "בחרו שכבת רשת מיובאת אחת" : BUSY_REASON} onClick={props.onRepair} />
         </div>
       </div>
+
+      {/* Extrude / revolve from a constraint sketch (WP-E1) */}
+      <SketchFeatureTools />
 
       {/* Advanced shaping */}
       <div>

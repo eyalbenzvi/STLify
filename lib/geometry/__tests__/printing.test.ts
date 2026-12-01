@@ -624,7 +624,7 @@ describe("clearance precedence", () => {
   it("lets an explicit printability override beat the calibration", async () => {
     const base = (clearanceMm: number | undefined, calibrated: boolean): DesignDocument =>
       ({
-        schemaVersion: 3,
+        schemaVersion: 4,
         baseMode: "withBase",
         layers: [
           {
