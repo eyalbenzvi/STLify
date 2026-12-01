@@ -15,6 +15,18 @@ import { previewRegions, runStrengthAnalysis, type RegionPreview, type StrengthR
 import { voxelizeMesh } from "@/lib/voxel/voxelize";
 import { checkPart, type HoleRef, type PartReport } from "../checks";
 import {
+  LabelError,
+  applyLabel,
+  checkLabelPlacement,
+  makeLabelPlacement,
+  suggestLabelFaces,
+  textAreaMm2,
+  type LabelCheck,
+  type LabelFaceCandidate,
+  type LabelPlacement,
+  type LabelStyle,
+} from "../labels";
+import {
   drillDrainHoles,
   lightenPart,
   manualDrainHole,
@@ -58,6 +70,17 @@ export interface PrepJobMap {
   };
   /** F-03: a PROPOSAL for a new surface around the mesh. Never applied here. */
   shrinkWrap: { input: { mesh: MeshData; voxelMm: number }; output: ShrinkWrapResult };
+  /** F-02: faces a label of this size could go on, best first. */
+  labelFaces: { input: { mesh: MeshData; chars: number; style: LabelStyle; banned: string[] }; output: LabelFaceCandidate[] };
+  /**
+   * F-02: a label as real geometry, for the proposal. `text` is what is
+   * written; for a per-copy field it is only a sample, and the caller keeps
+   * the placement instead of the mesh.
+   */
+  labelPreview: {
+    input: { mesh: MeshData; face: { origin: [number, number, number]; normal: [number, number, number]; right: [number, number, number] }; chars: number; style: LabelStyle; text: string; minWallMm: number };
+    output: { refusedHe: string | null; check: LabelCheck | null; placement: LabelPlacement | null; mesh: MeshData | null; inkAreaMm2: number; volumeChangeMm3: number };
+  };
   /** F-31: weld near-coincident vertices and flip flat triangles. */
   cleanMesh: { input: { mesh: MeshData; shortEdgeMm: number; sliverAspectRatio: number }; output: CleanResult };
   /** F-32: drill small holes out to the minimum diameter. */
@@ -145,6 +168,31 @@ export const prepHandlers: MjfJobHandlers<PrepJobMap> = {
         if (ctx.isCancelled()) throw new MjfJobCancelled();
       },
     });
+  },
+
+  async labelFaces(input, ctx) {
+    ctx.onProgress(0.3, "מחפש פאות מתאימות");
+    return suggestLabelFaces(input.mesh, new MeshBvh(input.mesh), input.chars, input.style, input.banned);
+  },
+
+  async labelPreview(input, ctx) {
+    ctx.onProgress(0.2, "בונה את התווית");
+    const kernel = await getGeometryKernel();
+    const none = (refusedHe: string, check: LabelCheck | null = null) => ({ refusedHe, check, placement: null, mesh: null, inkAreaMm2: 0, volumeChangeMm3: 0 });
+    const check = checkLabelPlacement(new MeshBvh(input.mesh), { ...input.face, chars: input.chars, style: input.style }, input.minWallMm);
+    if (check.refusedHe) return none(check.refusedHe, check);
+    try {
+      const placement = makeLabelPlacement(kernel, input.face, input.chars, input.style);
+      const mesh = applyLabel(input.mesh, placement, input.text);
+      // The label must leave the part as sound as it found it.
+      const before = diagnoseForRepair(input.mesh, kernel), after = diagnoseForRepair(mesh, kernel);
+      if (before.sound && !after.sound) return none("התווית יוצרת רשת פגומה בפאה הזאת (מתאר הפאה מורכב מדי). בחרו פאה אחרת.", check);
+      const ink = textAreaMm2(placement, input.text);
+      return { refusedHe: null, check, placement, mesh, inkAreaMm2: ink, volumeChangeMm3: (input.style.mode === "deboss" ? -1 : 1) * ink * input.style.depthMm };
+    } catch (err) {
+      if (err instanceof LabelError) return none(err.message, check);
+      throw err;
+    }
   },
 
   async cleanMesh(input, ctx) {

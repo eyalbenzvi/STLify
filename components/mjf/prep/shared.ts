@@ -6,6 +6,7 @@
 import type { ReactNode } from "react";
 import type { MeshData } from "@/lib/geometry/meshData";
 import type { Finding } from "@/lib/mjf/checks";
+import type { LabelPlacement } from "@/lib/mjf/labels";
 import type { DrainHole } from "@/lib/mjf/lighten";
 import { getMjfMachine } from "@/lib/mjf/profiles";
 import type { LengthUnit } from "@/lib/mjf/units";
@@ -40,6 +41,8 @@ export interface PrepSession {
   step: StepId;
   materialId: string;
   approval?: GeometryApproval | null;
+  labelBans?: string[];
+  labelField?: LabelPlacement | null;
 }
 
 /**

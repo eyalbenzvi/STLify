@@ -20,6 +20,7 @@ import type { Finding, PartReport } from "@/lib/mjf/checks";
 import { runMjfJob, MjfJobCancelled, type MjfJobHandle } from "@/lib/mjf/client";
 import { standalonePartEstimate } from "@/lib/mjf/cost";
 import { HE } from "@/lib/mjf/hebrew";
+import type { LabelPlacement } from "@/lib/mjf/labels";
 import { latticeFillFraction, type DrainSide } from "@/lib/mjf/lighten";
 import { adviseOrientation } from "@/lib/mjf/orientationAdvice";
 import {
@@ -62,6 +63,7 @@ import { CameraFocus } from "./prep/CameraFocus";
 import { DrainCard } from "./prep/DrainCard";
 import { CostEstimateCard, ExportPanel } from "./prep/ExportPanel";
 import { FindingsList } from "./prep/FindingsList";
+import { LabelCard } from "./prep/LabelCard";
 import { LightenCard } from "./prep/LightenCard";
 import { MassPanel, centreOfGravity } from "./prep/MassPanel";
 import { useDesktop } from "./prep/useDesktop";
@@ -135,6 +137,11 @@ export function PrepModule() {
   const [preview, setPreview] = useState<ViewerPreview | null>(null);
   /** Gate G1b: the pricer's sign-off on changes to the customer's geometry. */
   const [approval, setApproval] = useState<GeometryApproval | null>(null);
+  /** Faces marked "no label", and a field reserved for a per-copy identifier. */
+  const [labelBans, setLabelBans] = useState<string[]>([]);
+  const [labelField, setLabelField] = useState<LabelPlacement | null>(null);
+  /** A card waiting for one click on the part. */
+  const [pickRequest, setPickRequest] = useState<{ handler: (point: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }) => void } | null>(null);
   /** Where the camera was last sent (a finding's occurrence). */
   const [focus, setFocus] = useState<{ point: { x: number; y: number; z: number }; key: number } | null>(null);
 
@@ -191,6 +198,7 @@ export function PrepModule() {
     setMessage((m) => (m && m.tone === "error" ? m : null));
     setPicking(false);
     setPreview(null);
+    setPickRequest(null);
     if (next !== "check") setRepairOpen(false);
     if (next !== "strength" && (overlay === "stress" || overlay === "regions")) setOverlay("none");
   };
@@ -288,6 +296,8 @@ export function PrepModule() {
       setRepairOpen(false);
       setPreview(null);
       setApproval(null);
+      setLabelBans([]);
+      setLabelField(null);
       setFrameKey(String(Date.now()));
       setStepRaw("check");
       const r = await runCheck(mm, material_ ?? materialId);
@@ -333,6 +343,8 @@ export function PrepModule() {
       setDrainDirty(saved.drainDirty ?? false);
       setUpChoice(saved.upChoice ?? -1);
       setApproval(saved.approval ?? null);
+      setLabelBans(saved.labelBans ?? []);
+      setLabelField(saved.labelField ?? null);
       if (saved.materialId) setMaterialId(saved.materialId);
       setFrameKey(String(Date.now()));
       // Results of the strength step are not kept; it reopens on the check.
@@ -359,13 +371,13 @@ export function PrepModule() {
     const save = (): void => {
       pendingSession.current = null;
       void storeSet(PREP_SESSION_KEY, {
-        name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId, approval,
+        name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId, approval, labelBans, labelField,
       } satisfies PrepSession);
     };
     pendingSession.current = save;
     const timer = setTimeout(save, 700);
     return () => clearTimeout(timer);
-  }, [sessionReady, busy, name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId, approval]);
+  }, [sessionReady, busy, name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId, approval, labelBans, labelField]);
   useEffect(() => {
     const flush = (): void => {
       if (document.visibilityState === "hidden") pendingSession.current?.();
@@ -422,12 +434,14 @@ export function PrepModule() {
       labelHe: string,
       next: MeshData,
       note?: (report: PartReport | null) => Message,
-      options: { replaceLast?: boolean; keepDrain?: boolean; reframe?: boolean; customerChangeHe?: string } = {}
+      options: { replaceLast?: boolean; keepDrain?: boolean; reframe?: boolean; customerChangeHe?: string; keepLabelField?: boolean } = {}
     ) => {
       setMesh(next);
       setPreview(null);
-      // A new shape is a new thing to approve.
+      // A new shape is a new thing to approve, and a label field reserved on
+      // the old shape may no longer lie on a face.
       setApproval(null);
+      setLabelField(null);
       clearStrength();
       setOverlay("none");
       // Planned and drilled holes belong to the previous geometry.
@@ -613,7 +627,7 @@ export function PrepModule() {
   /** Hand the part back to the nesting list it came from. */
   const saveToNest = async (): Promise<void> => {
     if (!mesh || !origin || !approved) return;
-    const ok = await storeSet(PREP_RETURN_KEY, { partId: origin.partId, name: origin.name, mesh, geometryApproval: approvalHe });
+    const ok = await storeSet(PREP_RETURN_KEY, { partId: origin.partId, name: origin.name, mesh, geometryApproval: approvalHe, labelField });
     if (ok) {
       // Saved: nothing is lost by leaving, so do not ask.
       setHistory((h) => h.slice(-1));
@@ -770,7 +784,7 @@ export function PrepModule() {
       check: "pending",
     };
     // The sign-off travels with the row (the nesting list does not show it yet).
-    const ok = await storeSet(NEST_POOL_KEY, { ...(saved ?? {}), pool: [...(saved?.pool ?? []), approvalHe ? { ...row, geometryApproval: approvalHe } : row] });
+    const ok = await storeSet(NEST_POOL_KEY, { ...(saved ?? {}), pool: [...(saved?.pool ?? []), approvalHe || labelField ? { ...row, geometryApproval: approvalHe, labelField } : row] });
     if (ok) {
       setHistory((h) => h.slice(-1));
       setTimeout(() => (window.location.href = "/mjf-nest"), 0);
@@ -1176,6 +1190,28 @@ export function PrepModule() {
           onDrill={() => void (drainBase !== null ? drillHoles(holeSpecs) : drain())}
         />
 
+        <LabelCard
+          desktop={desktop}
+          busy={busy}
+          hasMesh={!!mesh}
+          banned={labelBans}
+          onBannedChange={setLabelBans}
+          field={labelField}
+          picking={pickRequest !== null}
+          onRequestPick={(handler) => setPickRequest(handler ? { handler } : null)}
+          onPreview={setPreview}
+          onSuggest={async (chars, style) => (mesh ? run("מחפש פאות מתאימות", (o) => runMjfJob("labelFaces", { mesh, chars, style, banned: labelBans }, o)) : null)}
+          onBuild={async (face, chars, style, text) =>
+            mesh ? run("בונה את התווית", (o) => runMjfJob("labelPreview", { mesh, face, chars, style, text, minWallMm: rules.minWallErrorMm }, o)) : null
+          }
+          onApplyText={(next, text, noteHe) => commit(`תווית ״${text}״`, next, () => ({ tone: "ok", text: noteHe }), { keepLabelField: false })}
+          onApplyField={(placement) => {
+            setLabelField(placement);
+            setPreview(null);
+            setMessage(placement ? { tone: "ok", text: `נוסף אזור תווית ל-${placement.chars} תווים. המזהה ייכתב לכל עותק בשלב הייצוא של הקינון.` } : { tone: "info", text: "אזור התווית הוסר." });
+          }}
+        />
+
         {history.length > 0 && (
           <section>
             <h3 className="mb-1.5 text-sm font-bold text-slate-700">מה נעשה עד כה</h3>
@@ -1347,14 +1383,18 @@ export function PrepModule() {
                   )}
                 </>
               }
-              overlay={tools.overlay}
+              // Never null: the viewer wraps its canvas only when there is an
+              // overlay, and switching between the two remounts the 3D view.
+              overlay={tools.overlay ?? <></>}
               onPick={
                 picking && step === "improve"
                   ? (point, normal) => {
                       setHoleSpecs((list) => [...list, { id: holeId++, kind: "manual", point, normal, diameterMm: drainDiameter }]);
                       setDrainDirty(true);
                     }
-                  : tools.onPick
+                  : pickRequest
+                    ? pickRequest.handler
+                    : tools.onPick
               }
             />
             {preview?.legendHe && (
