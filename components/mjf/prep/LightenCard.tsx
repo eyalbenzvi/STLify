@@ -60,7 +60,7 @@ export function LightenCard(props: LightenCardProps) {
             aria-checked={mode === value}
             data-testid={`prep-mode-${value}`}
             onClick={() => onModeChange(value)}
-            className={`flex-1 rounded-md px-3 py-1.5 text-sm ${mode === value ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}
+            className={`flex-1 rounded-md px-3 py-1.5 text-sm max-lg:min-h-11 ${mode === value ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}
           >
             {labelHe}
           </button>

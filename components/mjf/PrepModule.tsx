@@ -399,7 +399,7 @@ export function PrepModule() {
   }, []);
 
   const busy = job !== null;
-  const pendingSession = useRef<(() => void) | null>(null);
+  const pendingSession = useRef<(() => Promise<boolean>) | null>(null);
   useEffect(() => {
     if (!sessionReady || busy) return;
     if (!mesh || !source) {
@@ -407,25 +407,27 @@ export function PrepModule() {
       // A new file waiting for its units is not a reason to forget the old one.
       return;
     }
-    const save = (): void => {
+    const save = (): Promise<boolean> => {
       pendingSession.current = null;
-      void storeSet(PREP_SESSION_KEY, {
+      return storeSet(PREP_SESSION_KEY, {
         name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId, approval, labelBans, labelField,
       } satisfies PrepSession);
     };
     pendingSession.current = save;
-    const timer = setTimeout(save, 700);
+    const timer = setTimeout(() => void save(), 700);
     return () => clearTimeout(timer);
   }, [sessionReady, busy, name, source, mesh, history, origin, holeSpecs, drainBase, drainDirty, upChoice, step, materialId, approval, labelBans, labelField]);
   useEffect(() => {
     const flush = (): void => {
-      if (document.visibilityState === "hidden") pendingSession.current?.();
+      if (document.visibilityState === "hidden") void pendingSession.current?.();
     };
+    // Leaving the page is not always "hidden" yet when pagehide fires.
+    const leave = (): void => void pendingSession.current?.();
     document.addEventListener("visibilitychange", flush);
-    window.addEventListener("pagehide", flush);
+    window.addEventListener("pagehide", leave);
     return () => {
       document.removeEventListener("visibilitychange", flush);
-      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("pagehide", leave);
     };
   }, []);
   // A phone that locks its screen freezes the calculation.
@@ -694,6 +696,9 @@ export function PrepModule() {
     if (!mesh || !origin || !approved) return;
     const ok = await storeSet(PREP_RETURN_KEY, { partId: origin.partId, name: origin.name, mesh, geometryApproval: approvalHe, labelField });
     if (ok) {
+      // The part on screen is the one to come back to, also when the
+      // hand-over followed the last change by less than the save delay.
+      await pendingSession.current?.();
       // Saved: nothing is lost by leaving, so do not ask.
       setHistory((h) => h.slice(-1));
       setTimeout(() => (window.location.href = "/mjf-nest"), 0);
@@ -851,6 +856,9 @@ export function PrepModule() {
     // The record of what was changed travels with the row.
     const ok = await storeSet(NEST_POOL_KEY, { ...(saved ?? {}), pool: [...(saved?.pool ?? []), approvalHe || labelField ? { ...row, geometryApproval: approvalHe, labelField } : row] });
     if (ok) {
+      // The part on screen is the one to come back to, also when the
+      // hand-over followed the last change by less than the save delay.
+      await pendingSession.current?.();
       setHistory((h) => h.slice(-1));
       setTimeout(() => (window.location.href = "/mjf-nest"), 0);
     } else setMessage({ tone: "error", text: "לא ניתן להוסיף לרשימת הקינון (האחסון המקומי חסום). הורידו את ה-STL וטענו אותו שם." });
@@ -1476,7 +1484,7 @@ export function PrepModule() {
           <label className="flex items-center gap-2 text-sm">
             <span className="text-slate-500">חומר</span>
             <select
-              className="rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+              className="rounded-md border border-slate-300 px-2 py-1.5 text-sm max-lg:min-h-11 max-lg:text-base"
               value={materialId}
               data-testid="material-select"
               disabled={busy}
@@ -1571,7 +1579,8 @@ export function PrepModule() {
           <>
             {/* On a phone the bar is one scrolling line: what matters most comes first. */}
             {!desktop && statusKpi}
-            <Kpi labelHe="חלק" value={name} />
+            {/* A very long file name must not push the bar wider than the screen. */}
+            <Kpi labelHe="חלק" value={name.length > 48 ? `${name.slice(0, 30)}…${name.slice(-14)}` : name} />
             <Kpi labelHe="משקל" value={`${g1(weight)} ג׳`} testId="kpi-weight" />
             {report.trappedPowderGrams > 0 && <Kpi labelHe="אבקה כלואה" value={`+${g1(report.trappedPowderGrams)} ג׳`} tone="error" testId="kpi-trapped" />}
             <Kpi labelHe="נפח" value={`${(report.mass.volumeMm3 / 1000).toFixed(1)} סמ״ק`} testId="kpi-volume" />
