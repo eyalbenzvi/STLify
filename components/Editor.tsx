@@ -1143,7 +1143,7 @@ function EditorInner() {
               }
               partCount={build.parts.length}
             />
-            <MechanicalDesignPanel parts={build.parts} issues={build.buildResult?.issues ?? []} jobs={jobs} />
+            <MechanicalDesignPanel parts={build.parts} issues={build.buildResult?.issues ?? []} jobs={jobs} onOpenDrawing={() => setDrawingOpen(true)} />
           </Section>
 
           {singleSelectedLayerForModifiers && (

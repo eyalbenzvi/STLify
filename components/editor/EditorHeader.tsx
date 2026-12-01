@@ -238,7 +238,9 @@ export function EditorHeader({
         <button
           type="button"
           data-testid="editor-drawing-open"
-          className={TOOLBAR_BUTTON_CLASS}
+          // On a phone the header row is full; the same button sits at the
+          // top of the mechanical-design group in the tools drawer.
+          className={`${TOOLBAR_BUTTON_CLASS} hidden lg:inline-block`}
           title="שרטוט PDF לאישור הלקוח: מבטים, מידות כלליות ומקום לחתימה"
           onClick={onOpenDrawing}
         >

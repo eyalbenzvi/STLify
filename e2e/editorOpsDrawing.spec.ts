@@ -19,7 +19,8 @@ function journey(suffix: string) {
     await setNumberField(page, "עומק (Y)", 32);
     await expect.poll(() => readDimensions(page)).toContain("64.0 × 32.0 × 20.0");
 
-    await page.getByTestId("editor-drawing-open").click();
+    // In the header on a desktop; in the tools drawer on a phone.
+    await page.locator('[data-testid="editor-drawing-open"]:visible').click();
     await expect(page.getByTestId("editor-drawing")).toBeVisible();
     await expect(page.getByTestId("editor-drawing-preview")).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId("editor-drawing-summary")).toContainText("64.0 × 32.0 × 20.0");

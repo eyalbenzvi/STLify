@@ -67,7 +67,10 @@ test.describe("hole wizard, desktop", () => {
     // A second hole pushed past the edge of the face is refused, with the reason.
     await page.getByTestId("editor-hole-again").click();
     await page.getByTestId("editor-hole-pick").click();
-    await clickViewportCenter(page);
+    // Beside the first hole, not into it.
+    const canvasBox = await page.locator("canvas").first().boundingBox();
+    if (!canvasBox) throw new Error("canvas has no bounding box");
+    await page.mouse.click(canvasBox.x + canvasBox.width / 2 - 70, canvasBox.y + canvasBox.height / 2 + 20);
     await expect(page.getByTestId("editor-hole-u")).toBeVisible();
     await page.getByTestId("editor-hole-u").fill("300");
     await page.getByTestId("editor-hole-preview").click();

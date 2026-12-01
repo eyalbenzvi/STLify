@@ -54,9 +54,11 @@ export interface MechanicalDesignPanelProps {
   parts: BuiltPart[];
   issues: ModelIssue[];
   jobs: UseGeometryJobs;
+  /** Opens the customer drawing; shown here on a phone, where the header has no room for it. */
+  onOpenDrawing: () => void;
 }
 
-export function MechanicalDesignPanel({ parts, issues, jobs }: MechanicalDesignPanelProps) {
+export function MechanicalDesignPanel({ parts, issues, jobs, onOpenDrawing }: MechanicalDesignPanelProps) {
   const { state, dispatch, document, selectedLayers } = useEditor();
   const isDesktop = useIsDesktop();
   const [active, setActive] = useState<MechToolId | null>(null);
@@ -104,6 +106,18 @@ export function MechanicalDesignPanel({ parts, issues, jobs }: MechanicalDesignP
           );
         })}
       </div>
+      {!isDesktop && (
+        <div>
+          <button
+            type="button"
+            data-testid="editor-drawing-open"
+            className="min-h-[36px] rounded-md border border-slate-300 bg-white px-3 py-1 text-sm text-slate-700"
+            onClick={onOpenDrawing}
+          >
+            שרטוט ללקוח (PDF)
+          </button>
+        </div>
+      )}
       {bodyReasonHe && (!tool || tool.needsBody) && (
         <p className="text-[11px] leading-snug text-slate-400" data-testid="editor-mech-hint">
           {bodyReasonHe}.
