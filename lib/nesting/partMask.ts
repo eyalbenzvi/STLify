@@ -52,7 +52,10 @@ export interface PartMask {
   haloPad: number;
   /** Extra keep-out stamped for massive parts (same frame as halo), or null. */
   keepOut: RowMask | null;
-  /** Fused-area estimate per body layer, in voxels (already volume-scaled). */
+  /**
+   * Fused area per body layer, in voxels (area / voxel²). Taken from true
+   * cross-sections of the mesh, so a ring reads as a ring and not as a disc.
+   */
   layerVoxels: Float32Array;
   /** Stable hash of the body mask — identical shapes share search state. */
   shapeKey: string;
@@ -141,6 +144,63 @@ function hashBytes(dims: number[], data: Uint8Array): string {
   return `${dims.join("x")}:${(h1 >>> 0).toString(36)}${(h2 >>> 0).toString(36)}`;
 }
 
+/**
+ * True cross-section area of a closed mesh at height `z`, mm².
+ *
+ * Every triangle the plane cuts contributes one segment of the section's
+ * outline. Oriented with the solid on its left (direction ẑ × n), the
+ * segments' shoelace sum is the enclosed area, with holes subtracted — no
+ * need to chain them into loops first.
+ */
+export function sliceAreaMm2(mesh: MeshData, z: number): number {
+  const p = mesh.positions;
+  const idx = mesh.indices;
+  let twice = 0;
+  const px = [0, 0], py = [0, 0];
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3;
+    const za = p[a + 2] - z, zb = p[b + 2] - z, zc = p[c + 2] - z;
+    // A vertex exactly on the plane counts as above it, consistently.
+    const sa = za >= 0, sb = zb >= 0, sc = zc >= 0;
+    if (sa === sb && sb === sc) continue;
+    let n = 0;
+    const cut = (i: number, zi: number, j: number, zj: number): void => {
+      const f = zi / (zi - zj);
+      px[n] = p[i] + (p[j] - p[i]) * f;
+      py[n] = p[i + 1] + (p[j + 1] - p[i + 1]) * f;
+      n++;
+    };
+    if (sa !== sb) cut(a, za, b, zb);
+    if (sb !== sc) cut(b, zb, c, zc);
+    if (sc !== sa && n < 2) cut(c, zc, a, za);
+    if (n < 2) continue;
+    // In-plane part of the triangle normal.
+    const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+    const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz;
+    const dx = px[1] - px[0], dy = py[1] - py[0];
+    // Walk with the outward normal on the right: direction (−ny, nx).
+    const cross = px[0] * py[1] - px[1] * py[0];
+    twice += dx * -ny + dy * nx >= 0 ? cross : -cross;
+  }
+  return Math.abs(twice) / 2;
+}
+
+/**
+ * Mean true cross-section per layer of height `h`, starting at `zMin`, mm².
+ * Three sections per layer: a part that starts or ends inside a layer is
+ * then counted for the share of the layer it really fills.
+ */
+export function layerSliceAreas(mesh: MeshData, zMin: number, h: number, layers: number): Float32Array {
+  const out = new Float32Array(layers);
+  for (let k = 0; k < layers; k++) {
+    let sum = 0;
+    for (const f of [1 / 6, 1 / 2, 5 / 6]) sum += sliceAreaMm2(mesh, zMin + (k + f) * h);
+    out[k] = sum / 3;
+  }
+  return out;
+}
+
 export interface PartMaskOptions {
   voxelMm: number;
   /** Minimum spacing this part needs from its neighbours, mm. */
@@ -221,6 +281,15 @@ export function buildPartMask(oriented: MeshData, options: PartMaskOptions): Par
   const scale = bodyCount > 0 ? trueVoxels / bodyCount : 0;
   for (let k = 0; k < bnz; k++) layerCounts[k] *= scale;
   void interiorCount;
+  // Prefer real cross-sections. They need a closed, consistently wound mesh;
+  // when their total strays far from the known volume the mesh is not one,
+  // and the volume-scaled voxel count above is the better estimate.
+  const slices = layerSliceAreas(oriented, bounds.min.z, h, bnz);
+  let sliceVolume = 0;
+  for (let k = 0; k < bnz; k++) sliceVolume += slices[k] * h;
+  if (options.volumeMm3 > 0 && Math.abs(sliceVolume - options.volumeMm3) <= 0.3 * options.volumeMm3) {
+    for (let k = 0; k < bnz; k++) layerCounts[k] = slices[k] / (h * h);
+  }
 
   return {
     voxelMm: h,

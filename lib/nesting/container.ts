@@ -94,4 +94,36 @@ export class Container {
       }
     }
   }
+
+  /**
+   * Stamp the solid box [x0, x1) × [y0, y1) × [z0, z1), in usable-space
+   * voxels. The box is clipped to the padded grid, so a zone that reaches
+   * past a wall needs no care from the caller.
+   */
+  stampBox(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void {
+    const ax = Math.max(0, x0 + this.pad), bx = Math.min(this.px, x1 + this.pad);
+    const ay = Math.max(0, y0 + this.pad), by = Math.min(this.py, y1 + this.pad);
+    const az = Math.max(0, z0 + this.pad), bz = Math.min(this.pz, z1 + this.pad);
+    if (ax >= bx || ay >= by || az >= bz) return;
+    for (let k = az; k < bz; k++) {
+      for (let j = ay; j < by; j++) {
+        const base = (j + this.py * k) * this.rowWords;
+        for (let i = ax; i < bx; i++) this.words[base + (i >>> 5)] |= 1 << (i & 31);
+      }
+    }
+  }
+
+  /** True when any voxel of the box [x0, x1) × [y0, y1) × [z0, z1) is set. */
+  boxOccupied(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): boolean {
+    const ax = Math.max(0, x0 + this.pad), bx = Math.min(this.px, x1 + this.pad);
+    const ay = Math.max(0, y0 + this.pad), by = Math.min(this.py, y1 + this.pad);
+    const az = Math.max(0, z0 + this.pad), bz = Math.min(this.pz, z1 + this.pad);
+    for (let k = az; k < bz; k++) {
+      for (let j = ay; j < by; j++) {
+        const base = (j + this.py * k) * this.rowWords;
+        for (let i = ax; i < bx; i++) if (this.words[base + (i >>> 5)] & (1 << (i & 31))) return true;
+      }
+    }
+    return false;
+  }
 }
