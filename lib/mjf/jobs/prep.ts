@@ -215,6 +215,11 @@ export const prepHandlers: MjfJobHandlers<PrepJobMap> = {
       // The label must leave the part as sound as it found it.
       const before = diagnoseForRepair(input.mesh, kernel), after = diagnoseForRepair(mesh, kernel);
       if (before.sound && !after.sound) return none("התווית יוצרת רשת פגומה בפאה הזאת (מתאר הפאה מורכב מדי). בחרו פאה אחרת.", check);
+      // A part that was not sound to begin with (it cuts through itself)
+      // must still not come out open or non-manifold because of the label.
+      if (after.openEdges > before.openEdges || after.nonManifoldEdges > before.nonManifoldEdges || after.flippedEdges > before.flippedEdges) {
+        return none("התווית פותחת את הרשת בפאה הזאת: הרשת של החלק פגומה (חותכת את עצמה), ואי אפשר לחרוט בה בבטחה. תקנו את הרשת באשף התיקון, או בחרו פאה אחרת.", check);
+      }
       const ink = textAreaMm2(placement, input.text);
       return { refusedHe: null, check, placement, mesh, inkAreaMm2: ink, volumeChangeMm3: (input.style.mode === "deboss" ? -1 : 1) * ink * input.style.depthMm };
     } catch (err) {
