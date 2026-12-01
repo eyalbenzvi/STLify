@@ -34,6 +34,7 @@ import {
   type TimelineStatus,
 } from "@/lib/sketch/timeline";
 import { CONSTRAINT_NAMES_HE, entityLabelHe, isDimensionKind } from "@/lib/sketch/types";
+import { MECH_STATE_HE, mechOperationsOf } from "@/components/editor/mech/featureStatus";
 import { fieldPatch } from "./FeatureForms";
 import { openSketchMode } from "./sketchModeStore";
 import { DesktopOnlyLine, ExpressionField, Notice, smallButton, useIsDesktop } from "./ui";
@@ -161,6 +162,16 @@ export function TimelineSection({ issues, building }: TimelineSectionProps) {
   };
 
   const failed = layers.find((l) => statusOf(l, rolledBack, issueByLayer).status === "failed");
+  // Design operations (hole, chamfer, rib, shell) are steps of their layer.
+  // One that could not be applied is said here too: the layer row alone
+  // would read "תקין" while the body is missing a hole.
+  const failedOperations = layers.flatMap((layer) =>
+    layer.visible && !rolledBack.has(layer.id)
+      ? mechOperationsOf(layer, issues)
+          .filter((operation) => operation.state === "failed")
+          .map((operation) => ({ layer, operation }))
+      : []
+  );
 
   return (
     <Section title="ציר זמן">
@@ -206,9 +217,29 @@ export function TimelineSection({ issues, building }: TimelineSectionProps) {
                 </button>
               </Notice>
             )}
+            {failedOperations.length > 0 && (
+              <Notice tone="error" testId="editor-timeline-op-refused">
+                {failedOperations.map(({ layer, operation }) => (
+                  <p key={operation.modifier.id}>
+                    &apos;{operation.nameHe}&apos; בשכבה &apos;{layer.name}&apos; לא הוחלה: {operation.reasonHe}
+                  </p>
+                ))}
+                <p>הגוף מוצג בלי {failedOperations.length === 1 ? "הפעולה הזו" : "הפעולות האלה"}. שום פעולה לא הוצמדה למקום אחר.</p>
+                <button
+                  type="button"
+                  data-testid="editor-timeline-op-revert"
+                  disabled={!canUndo}
+                  className={`${smallButton} mt-1.5`}
+                  onClick={() => dispatch({ type: "history/undo" })}
+                >
+                  החזר את הערך הקודם
+                </button>
+              </Notice>
+            )}
             <ol className="flex flex-col gap-1">
               {layers.map((layer, index) => {
                 const { status, detailHe } = statusOf(layer, rolledBack, issueByLayer);
+                const operations = mechOperationsOf(layer, issues);
                 const dependents = dependentsOf(layers, layer.id);
                 const selected = selection.includes(layer.id);
                 return (
@@ -255,6 +286,36 @@ export function TimelineSection({ issues, building }: TimelineSectionProps) {
                       numericOnly={!isDesktop}
                       onUpdate={(patch, labelHe) => updateLayer(layer.id, patch, labelHe)}
                     />
+
+                    {operations.length > 0 && (
+                      <ol className="mt-1 flex flex-col gap-0.5 border-s-2 border-slate-200 ps-2" data-testid={`editor-timeline-ops-${index}`}>
+                        {operations.map((operation, k) => {
+                          const built = status === "ok";
+                          const failedHere = built && operation.state === "failed";
+                          return (
+                            <li
+                              key={operation.modifier.id}
+                              data-testid={`editor-timeline-op-${index}-${k}`}
+                              data-state={built ? operation.state : "notBuilt"}
+                              role={failedHere ? "alert" : undefined}
+                              className={`flex items-start justify-between gap-2 ${failedHere ? "text-red-800" : "text-slate-600"}`}
+                            >
+                              <span className="min-w-0">
+                                <span className="font-medium">{operation.nameHe}</span>{" "}
+                                <span className="text-slate-500">{operation.describeHe}</span>
+                              </span>
+                              <span
+                                className={`shrink-0 ${
+                                  failedHere ? "font-bold text-red-700" : !built || operation.state === "off" ? "text-slate-400" : "text-emerald-700"
+                                }`}
+                              >
+                                {!built ? TIMELINE_STATUS_HE[status] : `${failedHere ? "✕ " : ""}${MECH_STATE_HE[operation.state]}`}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
 
                     <div className="mt-1 flex flex-wrap items-center gap-1">
                       <button

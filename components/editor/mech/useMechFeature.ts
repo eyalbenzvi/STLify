@@ -19,6 +19,7 @@ import type { UseGeometryJobs } from "@/hooks/useGeometryJobs";
 import type { MechCandidate, MechCheckResult } from "@/lib/geometry/jobs/groups/operations";
 import { collectUnsyncedMeshes, documentMeshIds } from "@/lib/geometry/jobs/meshSync";
 import type { Modifier } from "@/lib/geometry/modifiers";
+import { dependenciesOf, dependentsOf } from "@/lib/sketch/timeline";
 import type { EditorAction } from "../store";
 import type { RefusalView } from "./fields";
 import type { MechPick } from "./pickBus";
@@ -93,13 +94,30 @@ export function useMechFeature(context: {
         const { layer, part } = target;
         // A part made of this layer alone IS the body the modifier will see.
         // A part merged from several layers is not: build the layer by itself.
-        const own = part.layerIds.length === 1;
-        const sync = own ? { meshes: [], transferables: [] } : collectUnsyncedMeshes(documentMeshIds([layer]));
+        // So is a body with features merged into it (a plate with a boss):
+        // its operations are applied after the merges, to what is shown.
+        const mergedIntoLayer = new Set(dependentsOf(document.layers, layer.id).filter((entry) => entry.mergeInto).map((entry) => entry.id));
+        const own = part.layerIds.every((id) => id === layer.id || mergedIntoLayer.has(id));
+        // Otherwise the layer is built by itself, with what it is built from.
+        const needed = new Set<string>([layer.id]);
+        const collect = (entry: DesignLayer) => {
+          for (const id of dependenciesOf(entry)) {
+            if (needed.has(id)) continue;
+            needed.add(id);
+            const dependency = document.layers.find((candidateLayer) => candidateLayer.id === id);
+            if (dependency) collect(dependency);
+          }
+        };
+        collect(layer);
+        const alone = document.layers
+          .filter((entry) => needed.has(entry.id))
+          .map((entry) => (entry.id === layer.id ? ({ ...entry, parentId: null } as DesignLayer) : entry));
+        const sync = own ? { meshes: [], transferables: [] } : collectUnsyncedMeshes(documentMeshIds(alone));
         const result = await jobs.run(
           "mechCheck",
           {
             mesh: own ? part.localMesh : null,
-            document: own ? null : { ...document, layers: [{ ...layer, parentId: null } as DesignLayer] },
+            document: own ? null : { ...document, layers: alone, timelineEndLayerId: null },
             meshes: sync.meshes,
             layerId: layer.id,
             candidates,

@@ -16,6 +16,7 @@ import {
   type GeneratorKind,
 } from "@/lib/geometry/generators/specs";
 import { openSketchMode } from "@/components/editor/sketch/sketchModeStore";
+import { DesktopOnlyLine, useIsDesktop } from "@/components/editor/sketch/ui";
 
 /** Names come from the shared table so the menu and the layer agree. */
 const PRIMITIVE_ICONS: Record<PrimitiveKind, string> = {
@@ -78,6 +79,7 @@ function CreateButton({
 }
 
 export function CreatePanel(props: CreatePanelProps) {
+  const isDesktop = useIsDesktop();
   return (
     <div className="flex flex-col gap-4">
       <div>
@@ -105,12 +107,20 @@ export function CreatePanel(props: CreatePanelProps) {
               ✐
             </span>
           </CreateButton>
+{isDesktop && (
           <CreateButton labelHe="סקיצה במידות" title="סקיצה עם מידות ואילוצים, להוצאה ולסיבוב" testId="editor-create-sketch" disabled={props.busy} onClick={() => openSketchMode(null)}>
             <span aria-hidden className="text-base leading-none">
               ✎
             </span>
           </CreateButton>
+          )}
         </div>
+        {/* Drawing needs a mouse: on a phone the line stands where the button is. */}
+        {!isDesktop && (
+          <div className="mt-2">
+            <DesktopOnlyLine testId="editor-create-sketch-desktop-only" what="סקיצה במידות (ציור סקיצה והוספת אילוצים)." />
+          </div>
+        )}
       </div>
 
       <div>

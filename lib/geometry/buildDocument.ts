@@ -62,7 +62,7 @@ import {
 } from "./calibration";
 // Type-only in the other direction, so this is not a runtime cycle.
 import { hasStalePaint } from "./painting";
-import { applyModifiers } from "./modifiers";
+import { applyModifiers, type Modifier } from "./modifiers";
 import {
   buildHoleCutter,
   buildInlayPocketCutter,
@@ -826,8 +826,29 @@ export async function buildDocument(
     hash: string | null;
     /** Feature layers merged into this body. */
     mergedLayerIds?: string[];
+    /**
+     * The layer's (resolved) modifier stack when it was NOT applied to the
+     * layer's own solid: a body that features are merged into gets its
+     * operations after the merges, so a hole or a chamfer acts on the body
+     * the user sees, boss included, and a later boss cannot plug a hole.
+     */
+    deferredModifiers?: Modifier[];
   }
   const built: BuiltShape[] = [];
+
+  /** Issues for the modifiers of `layer` that could not be applied. */
+  const modifierIssues = (layer: DesignLayer, applied: { errorsHe: string[]; errorModifierIds: string[] }): ModelIssue[] =>
+    applied.errorsHe.map((errorHe, index) => ({
+      code: "modifier/failed",
+      severity: "warning",
+      titleHe: `מודיפייר בשכבה "${layer.name}" נכשל`,
+      detailHe: errorHe,
+      actionHe: "שנו את הפרמטרים של המודיפייר או כבו אותו",
+      // Which operation of which layer: two holes of one layer must not
+      // share one failure message.
+      layerId: layer.id,
+      modifierId: applied.errorModifierIds[index],
+    }));
 
   // Named parameters are resolved once per build and drive every
   // expression-bound field.
@@ -888,6 +909,23 @@ export async function buildDocument(
   };
 
   const visibleLayers = timeline.order.filter((l) => l.visible);
+  // Bodies that visible features are merged into (the root of each chain).
+  const mergeOwnerIds = new Set<string>();
+  for (const layer of visibleLayers) {
+    if (!layer.mergeInto || rolledBack.has(layer.id)) continue;
+    const seen = new Set<string>([layer.id]);
+    let targetId: string | undefined = layer.mergeInto.layerId;
+    while (targetId && !seen.has(targetId)) {
+      seen.add(targetId);
+      const target = layerById.get(targetId);
+      if (!target) break;
+      if (!target.mergeInto) {
+        mergeOwnerIds.add(target.id);
+        break;
+      }
+      targetId = target.mergeInto.layerId;
+    }
+  }
   let layerIndex = 0;
   for (const layer of visibleLayers) {
     // Cancellation and progress live OUTSIDE the per-layer try: the catch
@@ -934,14 +972,22 @@ export async function buildDocument(
     try {
       const { resolved: resolvedLayer, hash: contentHash } = describe(layer);
       const resolved = resolvedLayer as ShapeLayer;
-      const hash = useCache ? contentHash : null;
+      // With deferred modifiers the cached solid is the bare one: a different entry.
+      const defersModifiers = (resolved.modifiers ?? []).length > 0 && mergeOwnerIds.has(layer.id);
+      const hash = useCache ? (defersModifiers ? `${contentHash}|bare` : contentHash) : null;
       if (hash) {
         const cached = layerSolidCache.get(layer.id);
         if (cached && cached.hash === hash) {
           // Hand out a DUPLICATE — assembly consumes what it is given, and
           // the stored handle must survive for the next build.
           issues.push(...cached.issues);
-          built.push({ layer, solid: cached.solid.duplicate(), effectiveCombine, hash });
+          built.push({
+            layer,
+            solid: cached.solid.duplicate(),
+            effectiveCombine,
+            hash,
+            ...(defersModifiers ? { deferredModifiers: resolved.modifiers ?? [] } : {}),
+          });
           if (options.stats) options.stats.layersFromCache++;
           continue;
         }
@@ -959,17 +1005,10 @@ export async function buildDocument(
       const stack = resolved.modifiers ?? [];
       let finalSolid = solid;
       const layerIssues: ModelIssue[] = [];
-      if (stack.length > 0) {
+      const deferred = stack.length > 0 && mergeOwnerIds.has(layer.id);
+      if (stack.length > 0 && !deferred) {
         const applied = applyModifiers(kernel, solid, stack, { nozzleDiameterMm });
-        for (const errorHe of applied.errorsHe) {
-          layerIssues.push({
-            code: "modifier/failed",
-            severity: "warning",
-            titleHe: `מודיפייר בשכבה "${layer.name}" נכשל`,
-            detailHe: errorHe,
-            actionHe: "שנו את הפרמטרים של המודיפייר או כבו אותו",
-          });
-        }
+        layerIssues.push(...modifierIssues(layer, applied));
         finalSolid = applied.solid;
       }
       issues.push(...layerIssues);
@@ -983,7 +1022,7 @@ export async function buildDocument(
           issues: layerIssues,
         });
       }
-      built.push({ layer, solid: finalSolid, effectiveCombine, hash });
+      built.push({ layer, solid: finalSolid, effectiveCombine, hash, ...(deferred ? { deferredModifiers: stack } : {}) });
     } catch (err) {
       if (isFeature) {
         // A feature that cannot be built stops the timeline here: what comes
@@ -1058,6 +1097,7 @@ export async function buildDocument(
         owner.solid.dispose();
         for (const step of steps) step.feature.solid.dispose();
         owner.solid = cached.solid.duplicate();
+        owner.deferredModifiers = undefined;
         issues.push(...cached.issues);
         if (options.stats) options.stats.mergesFromCache = (options.stats.mergesFromCache ?? 0) + 1;
         continue;
@@ -1081,6 +1121,13 @@ export async function buildDocument(
           });
         }
       }
+      // The body's own operations, on the body with its features merged in.
+      if (owner.deferredModifiers) {
+        const applied = applyModifiers(kernel, owner.solid, owner.deferredModifiers, { nozzleDiameterMm });
+        mergeIssues.push(...modifierIssues(owner.layer, applied));
+        owner.solid = applied.solid;
+        owner.deferredModifiers = undefined;
+      }
       issues.push(...mergeIssues);
       if (options.stats) options.stats.mergesBuilt = (options.stats.mergesBuilt ?? 0) + 1;
       if (key) {
@@ -1088,6 +1135,16 @@ export async function buildDocument(
         mergedBodyCache.set(owner.layer.id, { key, solid: owner.solid.duplicate(), issues: mergeIssues });
       }
     }
+  }
+
+  // A body whose features all failed or are switched off still gets its own
+  // operations.
+  for (const shape of built) {
+    if (!shape.deferredModifiers) continue;
+    const applied = applyModifiers(kernel, shape.solid, shape.deferredModifiers, { nozzleDiameterMm });
+    issues.push(...modifierIssues(shape.layer, applied));
+    shape.solid = applied.solid;
+    shape.deferredModifiers = undefined;
   }
 
   if (built.length === 0) {

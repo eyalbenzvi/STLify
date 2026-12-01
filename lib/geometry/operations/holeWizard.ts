@@ -431,6 +431,25 @@ export function drillHole(
         warningsHe.push(`מתחת לחור נשארים ${fmt(below, 2)} מ״מ בלבד (המינימום ${fmt(settings.minWallMm)}).`);
       }
     }
+    // The seat of a screw head (counterbore or countersink) needs material
+    // under it: with none it is just a wider hole, and the screw has nothing
+    // to clamp on.
+    const seatDepth = dims.counterboreDepthMm ?? dims.countersinkDepthMm;
+    if (seatDepth !== null && seatDepth !== undefined) {
+      const seatNameHe = dims.counterboreDepthMm !== null ? "השקע" : "הקונוס";
+      const under = signedBelow(local, seatDepth);
+      if (under === 0 || under === null) {
+        throw new MechRefusal(
+          "החור לא נוצר.",
+          `${seatNameHe} בעומק ${fmt(seatDepth)} מ״מ עובר את כל עובי החומר כאן, ולא נשאר מושב לראש הבורג. בחרו בורג קטן יותר או פאה עבה יותר.`,
+          [{ labelHe: "בחר גודל קטן יותר" }, { labelHe: "בחר נקודה אחרת" }],
+          "hole/no-seat"
+        );
+      }
+      if (under < settings.minWallMm) {
+        warningsHe.push(`מתחת ל${seatNameHe.slice(1)} נשארים ${fmt(under, 2)} מ״מ בלבד (המינימום ${fmt(settings.minWallMm)}): מושב ראש הבורג דק.`);
+      }
+    }
   } finally {
     local.dispose();
   }

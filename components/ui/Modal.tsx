@@ -97,7 +97,7 @@ export function Modal({ title, open, onClose, children, footer, wide }: ModalPro
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 max-lg:[&_input]:!text-base max-lg:[&_select]:!text-base max-lg:[&_textarea]:!text-base"
       onClick={onClose}
       role="presentation"
     >

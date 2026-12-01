@@ -16,10 +16,11 @@ import type { DesignLayer, ModelIssue } from "@/types/design";
 import { isShapeLayer } from "@/types/design";
 import type { BuiltPart } from "@/hooks/useDocumentBuilder";
 import type { UseGeometryJobs } from "@/hooks/useGeometryJobs";
-import { describeModifier, MODIFIER_NAMES_HE, type Modifier } from "@/lib/geometry/modifiers";
+import type { Modifier } from "@/lib/geometry/modifiers";
 import { useEditor } from "../store";
 import { useIsDesktop } from "./fields";
 import { ChamferTool } from "./ChamferTool";
+import { MECH_STATE_HE, mechOperationsOf } from "./featureStatus";
 import { HoleTool } from "./HoleTool";
 import { RibTool } from "./RibTool";
 import { ShellTool } from "./ShellTool";
@@ -47,18 +48,17 @@ const TOOLS: ToolEntry[] = [
   { id: "loft", labelHe: "מעבר בין פרופילים", titleHe: "מעבר בין פרופילים (Loft)", needsBody: false, component: LoftTool },
 ];
 
-/** Modifier kinds this panel lists as "design operations" of the layer. */
-const MECH_KINDS = new Set<string>(["holeWizard", "edgeChamfer", "rib", "shell", "fillet"]);
-
 export interface MechanicalDesignPanelProps {
   parts: BuiltPart[];
   issues: ModelIssue[];
   jobs: UseGeometryJobs;
   /** Opens the customer drawing; shown here on a phone, where the header has no room for it. */
   onOpenDrawing: () => void;
+  /** Opens the edit dialog of one applied operation (numbers, expressions). */
+  onEditModifier: (modifierId: string) => void;
 }
 
-export function MechanicalDesignPanel({ parts, issues, jobs, onOpenDrawing }: MechanicalDesignPanelProps) {
+export function MechanicalDesignPanel({ parts, issues, jobs, onOpenDrawing, onEditModifier }: MechanicalDesignPanelProps) {
   const { state, dispatch, document, selectedLayers } = useEditor();
   const isDesktop = useIsDesktop();
   const [active, setActive] = useState<MechToolId | null>(null);
@@ -154,7 +154,7 @@ export function MechanicalDesignPanel({ parts, issues, jobs, onOpenDrawing }: Me
         </div>
       )}
 
-      {layer && <FeatureList layer={layer} issues={issues} locked={layer.locked} onChange={(modifiers) =>
+      {layer && <FeatureList layer={layer} issues={issues} locked={layer.locked} onEdit={onEditModifier} onChange={(modifiers) =>
         dispatch({ type: "layer/update", layerId: layer.id, patch: { modifiers } as Partial<DesignLayer>, labelHe: "הסרת פעולת תכן" })
       } />}
     </div>
@@ -170,21 +170,19 @@ function FeatureList(props: {
   layer: DesignLayer;
   issues: ModelIssue[];
   locked: boolean;
+  onEdit: (modifierId: string) => void;
   onChange: (modifiers: Modifier[]) => void;
 }) {
   const modifiers = props.layer.modifiers ?? [];
-  const mine = modifiers.filter((modifier) => MECH_KINDS.has(modifier.kind));
+  const mine = mechOperationsOf(props.layer, props.issues);
   if (mine.length === 0) return null;
-  const failures = props.issues.filter(
-    (issue) => issue.code === "modifier/failed" && issue.titleHe.includes(`"${props.layer.name}"`)
-  );
   return (
     <div data-testid="editor-mech-features">
       <p className="mb-1 text-[11px] font-bold text-slate-500">פעולות תכן בשכבה</p>
       <ol className="flex flex-col gap-1">
-        {mine.map((modifier, index) => {
-          const nameHe = MODIFIER_NAMES_HE[modifier.kind];
-          const failure = modifier.enabled ? failures.find((issue) => issue.detailHe.startsWith(`${nameHe}:`)) : undefined;
+        {mine.map((operation, index) => {
+          const { modifier, nameHe } = operation;
+          const failure = operation.state === "failed";
           return (
             <li
               key={modifier.id}
@@ -194,11 +192,23 @@ function FeatureList(props: {
               <div className="flex items-start justify-between gap-2">
                 <span>
                   <span className="font-bold text-slate-700">{nameHe}</span>{" "}
-                  <span className="text-slate-500">{describeModifier(modifier)}</span>{" "}
-                  <span className={failure ? "font-bold text-red-700" : "text-emerald-700"}>
-                    {failure ? "נכשלה" : modifier.enabled ? "תקינה" : "כבויה"}
+                  <span className="text-slate-500">{operation.describeHe}</span>{" "}
+                  <span className={failure ? "font-bold text-red-700" : operation.state === "off" ? "text-slate-400" : "text-emerald-700"}>
+                    {MECH_STATE_HE[operation.state]}
                   </span>
                 </span>
+                <span className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  aria-label={`ערוך ${nameHe}`}
+                  title="עריכת המספרים של הפעולה; שדה מקבל גם ביטוי עם פרמטרים"
+                  data-testid={`editor-mech-feature-edit-${index}`}
+                  disabled={props.locked}
+                  className="rounded border border-slate-300 bg-white px-1.5 text-[11px] text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  onClick={() => props.onEdit(modifier.id)}
+                >
+                  ערוך
+                </button>
                 <button
                   type="button"
                   aria-label={`הסר ${nameHe}`}
@@ -209,10 +219,11 @@ function FeatureList(props: {
                 >
                   ✕
                 </button>
+                </span>
               </div>
               {failure && (
                 <p className="mt-0.5 text-red-800" data-testid={`editor-mech-feature-failed-${index}`}>
-                  {failure.detailHe.slice(nameHe.length + 2)} הפעולה לא הוחלה והגוף מוצג בלעדיה.
+                  {operation.reasonHe} הפעולה לא הוחלה והגוף מוצג בלעדיה.
                 </p>
               )}
             </li>

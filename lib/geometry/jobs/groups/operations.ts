@@ -37,6 +37,9 @@ export type MechCheckResult =
       ok: true;
       volumeBeforeMm3: number;
       volumeAfterMm3: number;
+      /** Overall size (x, y, z) of the body before and after, mm. */
+      sizeBeforeMm: [number, number, number];
+      sizeAfterMm: [number, number, number];
       trianglesAfter: number;
       warningsHe: string[];
       /** What was measured on the result, for the "done" line. */
@@ -151,6 +154,11 @@ function applyCandidate(
 export async function checkMechCandidates(solid: Solid, candidates: MechCandidate[]): Promise<MechCheckResult> {
   const kernel = await getGeometryKernel();
   const volumeBefore = solid.volumeMm3();
+  const sizeOf = (body: Solid): [number, number, number] => {
+    const box = body.boundingBox();
+    return [box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z];
+  };
+  const sizeBefore = sizeOf(solid);
   const warningsHe: string[] = [];
   const notesHe: string[] = [];
   const applied: number[] = [];
@@ -182,6 +190,8 @@ export async function checkMechCandidates(solid: Solid, candidates: MechCandidat
     ok: true,
     volumeBeforeMm3: volumeBefore,
     volumeAfterMm3: current.volumeMm3(),
+    sizeBeforeMm: sizeBefore,
+    sizeAfterMm: sizeOf(current),
     trianglesAfter: current.numTriangles(),
     warningsHe,
     notesHe,
