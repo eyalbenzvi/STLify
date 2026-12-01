@@ -317,11 +317,17 @@ export function cutWithConnectors(kernel: GeometryKernel, mesh: MeshData, settin
       disposeAll(above, below);
       return refuse(
         `הפין (Ø${d}) קרוב מדי לדופן. נדרשים ${margin.toFixed(1)} מ״מ מהשפה (רדיוס + ${D.edgeBeyondRadiusMm}), ובמקום הרחב ביותר של החתך יש ${widestNarrow.toFixed(1)}${pins.length === 1 ? ", ובשאר החתך יש מקום לפין אחד בלבד (החלקים יוכלו להסתובב סביבו)" : ""}. ` +
-          (d > D.minPinDiameterMm ? `הקטינו את הפין ל-${D.minPinDiameterMm} מ״מ, הזיזו את המישור, או בחרו ״בלי חיבור״.` : "הזיזו את המישור למקום רחב יותר, או בחרו ״בלי חיבור״."),
+          // Advice that cannot work is worse than none: the smallest pin is
+          // offered only where it would actually fit.
+          (d > D.minPinDiameterMm && (pins.length === 1 || D.minPinDiameterMm / 2 + D.edgeBeyondRadiusMm <= widestNarrow)
+            ? `הקטינו את הפין ל-${D.minPinDiameterMm} מ״מ, הזיזו את המישור, או בחרו ״בלי חיבור״.`
+            : d > D.minPinDiameterMm
+              ? `גם הפין הקטן ביותר (Ø${D.minPinDiameterMm}) אינו נכנס כאן. הזיזו את המישור למקום רחב יותר, או בחרו ״בלי חיבור״.`
+              : "הזיזו את המישור למקום רחב יותר, או בחרו ״בלי חיבור״."),
         { islands: islands.length, volumeOriginalMm3: volumeOriginal, volumeHalvesMm3: volumeHalves }
       );
     }
-    if (narrow > 0) warningsHe.push(`${narrow === 1 ? "אזור חתך אחד צר" : `${narrow} אזורי חתך צרים`} מדי לפין (${(widestNarrow * 2).toFixed(1)} מ״מ במקום הרחב) ונשאר בלי חיבור משלו; הפינים שבאזורים האחרים מיישרים את ההרכבה.`);
+    if (narrow > 0) warningsHe.push(`${narrow === 1 ? "אזור חתך אחד צר" : `${narrow} אזורי חתך צרים`} מדי לפין (${(widestNarrow * 2).toFixed(1)} מ״מ במקום הרחב) ${narrow === 1 ? "ונשאר" : "ונשארים"} בלי חיבור משלו; הפינים שבאזורים האחרים מיישרים את ההרכבה.`);
     // There must be material for the pin's root and beyond the hole's floor.
     const aboveMesh = above.toMeshData(), belowMesh = below.toMeshData();
     const up = new MeshBvh(aboveMesh), down = new MeshBvh(belowMesh);
