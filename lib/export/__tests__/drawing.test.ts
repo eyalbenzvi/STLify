@@ -236,7 +236,8 @@ describe("drawing sheet and PDF", () => {
   });
 
   it("names the file after the design, and knows Helvetica's widths", () => {
-    expect(drawingFileName("bracket.stl")).toBe("bracket-אישור.pdf");
+    expect(drawingFileName("bracket.stl")).toBe("bracket-approval.pdf");
+    expect(drawingFileName("תיבה")).toBe("part-approval.pdf");
     expect(helveticaWidth("40.0", 10)).toBeCloseTo((556 * 3 + 278) / 100, 9);
     expect(TOLERANCE_NOTE_HE).toContain("לעיון בלבד");
   });

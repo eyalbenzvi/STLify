@@ -93,6 +93,7 @@ import { EditorProvider, useEditor } from "@/components/editor/store";
 import { LayerListPanel } from "@/components/editor/LayerListPanel";
 import { PropertiesPanel } from "@/components/editor/PropertiesPanel";
 import { ToolsPanel } from "@/components/editor/ToolsPanel";
+import { DrawingDialog } from "@/components/editor/DrawingDialog";
 import { MechanicalDesignPanel } from "@/components/editor/mech/MechanicalDesignPanel";
 import { publishMechPick } from "@/components/editor/mech/pickBus";
 import { AnalysisPanel } from "@/components/editor/AnalysisPanel";
@@ -229,6 +230,7 @@ function EditorInner() {
   const [interference, setInterference] = useState<InterferenceReport | null>(null);
 
   const [editingModifierId, setEditingModifierId] = useState<string | null>(null);
+  const [drawingOpen, setDrawingOpen] = useState(false);
 
   // Sub-object tool settings.
   const [pushPullMm, setPushPullMm] = useState(DEFAULT_PUSH_PULL_MM);
@@ -965,6 +967,7 @@ function EditorInner() {
         onOpenLibrary={() => dialogs.open("library")}
         onOpenShortcuts={() => dialogs.open("shortcuts")}
         onShareLink={handleShareLink}
+        onOpenDrawing={() => setDrawingOpen(true)}
         onOpenExport={() => dialogs.open("export")}
       />
 
@@ -1469,6 +1472,7 @@ function EditorInner() {
         onApprove={cloudImport.approveConsent}
         onCancel={cloudImport.declineConsent}
       />
+      <DrawingDialog open={drawingOpen} onClose={() => setDrawingOpen(false)} parts={build.parts} designName={build.parts[0]?.nameHe ?? "part"} />
       <ExportDialog
         open={dialogs.isOpen("export")}
         document={doc}

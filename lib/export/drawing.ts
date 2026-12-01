@@ -89,10 +89,13 @@ export function isoDate(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-/** A PDF file name the browser will accept, from the design's name. */
+/**
+ * The PDF's file name. ASCII only: a Hebrew download name has come out of
+ * the browser as a file called "download" with no extension.
+ */
 export function drawingFileName(fileName: string): string {
-  const base = fileName.replace(/\.[a-z0-9.]+$/i, "").replace(/[\\/:*?"<>|]+/g, "-").trim() || "part";
-  return `${base}-אישור.pdf`;
+  const base = fileName.replace(/\.[a-z0-9.]+$/i, "").replace(/[\\/:*?"<>|\s]+/g, "-").trim();
+  return `${/^[\x21-\x7e]+$/.test(base) ? base : "part"}-approval.pdf`;
 }
 
 const MIRRORED: Record<string, string> = { "(": ")", ")": "(", "[": "]", "]": "[" };
