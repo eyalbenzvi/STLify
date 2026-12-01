@@ -34,11 +34,15 @@ const BASE_MODES: { mode: BaseMode; labelHe: string }[] = [
  */
 function FilePickerButton({
   labelHe,
+  nameHe,
   accept,
   ariaLabel,
   onFile,
 }: {
+  /** The short text on the button; the group's caption supplies "ייבוא". */
   labelHe: string;
+  /** The button's full name, for assistive tech and the tooltip. */
+  nameHe: string;
   accept: string;
   ariaLabel: string;
   onFile: (file: File) => void;
@@ -49,6 +53,8 @@ function FilePickerButton({
       <button
         type="button"
         className={TOOLBAR_BUTTON_CLASS}
+        aria-label={nameHe}
+        title={nameHe}
         onClick={() => inputRef.current?.click()}
       >
         {labelHe}
@@ -182,29 +188,33 @@ export function EditorHeader({
           aria-label="ייבוא"
           className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1"
         >
-          <span className="px-1 text-[11px] text-slate-400" aria-hidden>
-            ייבוא
+          <span className="px-1 text-xs text-slate-500" aria-hidden>
+            ייבוא:
           </span>
           <FilePickerButton
-            labelHe="ייבוא מודל"
+            labelHe="מודל"
+            nameHe="ייבוא מודל"
             accept=".stl,.3mf,.obj,.easm,.eprt,.edrw"
             ariaLabel="קובץ מודל"
             onFile={onMeshFile}
           />
           <FilePickerButton
-            labelHe="ייבוא SVG"
+            labelHe="SVG"
+            nameHe="ייבוא SVG"
             accept=".svg"
             ariaLabel="קובץ SVG"
             onFile={onSvgFile}
           />
           <FilePickerButton
-            labelHe="ייבוא תמונה"
+            labelHe="תמונה"
+            nameHe="ייבוא תמונה"
             accept={IMAGE_INPUT_ACCEPT}
             ariaLabel="קובץ תמונה"
             onFile={onImageFile}
           />
           <FilePickerButton
-            labelHe="טעינת עיצוב"
+            labelHe="קובץ עיצוב"
+            nameHe="טעינת עיצוב"
             accept={`.json,${DESIGN_FILE_EXTENSION}`}
             ariaLabel="קובץ עיצוב"
             onFile={onDesignFile}
@@ -230,10 +240,11 @@ export function EditorHeader({
         <button
           type="button"
           className={TOOLBAR_BUTTON_CLASS}
-          title="קישור שמכיל את העיצוב עצמו — לעיצובים קטנים בלבד"
+          title="שיתוף בקישור: קישור שמכיל את העיצוב עצמו — לעיצובים קטנים בלבד"
+          aria-label="שיתוף בקישור"
           onClick={onShareLink}
         >
-          שיתוף בקישור
+          שיתוף
         </button>
         <button
           type="button"

@@ -11,6 +11,10 @@ import { Notice } from "@/components/mjf/ModuleShell";
 import { BeforeAfterTable, cm3, MechButton, RefusalNotice } from "./fields";
 import type { MechAccepted, MechFeature } from "./useMechFeature";
 
+function sizeMm(size: readonly number[] | undefined): string {
+  return size ? `${size.map((value) => value.toFixed(1)).join(" × ")} מ״מ` : "—";
+}
+
 export function ProposalCard(props: {
   /** Test-id prefix, e.g. "editor-hole". */
   prefix: string;
@@ -69,6 +73,9 @@ export function ProposalCard(props: {
             rows={[
               { labelHe: "נפח", before: cm3(phase.result.volumeBeforeMm3), after: cm3(phase.result.volumeAfterMm3) },
               ...(props.extraRows?.(phase.result) ?? []),
+              // The outside size: an operation that makes the part shorter or
+              // lets something stick out of it must show that before "apply".
+              { labelHe: "מידות חיצוניות", before: sizeMm(phase.result.sizeBeforeMm), after: sizeMm(phase.result.sizeAfterMm) },
             ]}
           />
           {phase.result.warningsHe.map((warningHe) => (

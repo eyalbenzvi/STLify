@@ -961,15 +961,19 @@ export async function buildDocument(
       const layerIssues: ModelIssue[] = [];
       if (stack.length > 0) {
         const applied = applyModifiers(kernel, solid, stack, { nozzleDiameterMm });
-        for (const errorHe of applied.errorsHe) {
+        applied.errorsHe.forEach((errorHe, index) => {
           layerIssues.push({
             code: "modifier/failed",
             severity: "warning",
             titleHe: `מודיפייר בשכבה "${layer.name}" נכשל`,
             detailHe: errorHe,
             actionHe: "שנו את הפרמטרים של המודיפייר או כבו אותו",
+            // Which operation of which layer: two holes of one layer must
+            // not share one failure message.
+            layerId: layer.id,
+            modifierId: applied.errorModifierIds[index],
           });
-        }
+        });
         finalSolid = applied.solid;
       }
       issues.push(...layerIssues);

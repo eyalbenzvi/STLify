@@ -142,7 +142,10 @@ export function ChamferTool({ target, document, dispatch, jobs, pickArmed, isDes
           stopPicking();
           void feature.preview(candidates);
         }}
-        onApply={() =>
+        onApply={() => {
+          // The picked edges are consumed: left in the list they would be
+          // proposed again, on edges that no longer exist.
+          setPicks([]);
           feature.apply("שיפוע קצוות", (result) => {
             if (!picking) return `כל הקצוות החיצוניים החדים שופעו במרחק ${distance} מ״מ.`;
             const total = result.applied.length + result.skipped.length;
@@ -151,8 +154,8 @@ export function ChamferTool({ target, document, dispatch, jobs, pickArmed, isDes
                 ? "קצה אחד שופע."
                 : `${result.applied.length} קצוות שופעו.`
               : `${result.applied.length} מתוך ${total} קצוות שופעו. ${result.skipped.length === 1 ? "קצה אחד דולג" : `${result.skipped.length} קצוות דולגו`}.`;
-          })
-        }
+          });
+        }}
         onFix={(patch) => {
           if (typeof patch.distanceMm === "number") setDistance(patch.distanceMm);
           feature.markChanged();

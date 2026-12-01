@@ -114,7 +114,12 @@ export function ExpressionField(props: ExpressionFieldProps) {
 
   const showsExpression = draft === null ? Boolean(props.expression?.trim()) : parsed?.ok === true && parsed.expression !== null;
   const resultValue = draft === null ? props.value : parsed?.ok ? parsed.value : null;
-  const liveError = error ?? (parsed && !parsed.ok ? parsed.messageHe : null);
+  // A stored expression that no longer evaluates (its parameter is gone from
+  // a loaded file) must not read as if it still drove the field.
+  const stored = draft === null && props.expression?.trim() ? parseFieldText(props.expression, props.parameters) : null;
+  const staleHe =
+    stored && !stored.ok ? `${stored.messageHe.replace(/ יצירה\?$/, "")} השדה נשאר ${formatNumber(props.value)} ${unit}.` : null;
+  const liveError = error ?? (parsed && !parsed.ok ? parsed.messageHe : null) ?? staleHe;
   const unknown = parsed && !parsed.ok ? parsed.unknownParameter : undefined;
 
   return (

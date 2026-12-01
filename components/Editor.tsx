@@ -96,6 +96,7 @@ import { ToolsPanel } from "@/components/editor/ToolsPanel";
 import { DrawingDialog } from "@/components/editor/DrawingDialog";
 import { MechanicalDesignPanel } from "@/components/editor/mech/MechanicalDesignPanel";
 import { publishMechPick } from "@/components/editor/mech/pickBus";
+import { deleteParameter, parameterNameProblem, parameterUsage, renameParameter } from "@/lib/sketch/parameterEdit";
 import { AnalysisPanel } from "@/components/editor/AnalysisPanel";
 import { InspectPanel } from "@/components/editor/InspectPanel";
 import { CreatePanel } from "@/components/editor/CreatePanel";
@@ -582,13 +583,37 @@ function EditorInner() {
     [doc, applyDocument]
   );
 
+  const handleParameterRename = useCallback(
+    (index: number, name: string): string | null => {
+      const current = doc.parameters?.[index];
+      if (!current) return null;
+      const problem = parameterNameProblem(doc, name, index);
+      if (problem) return problem;
+      applyDocument(renameParameter(doc, current.name, name.trim()), "שינוי שם פרמטר");
+      return null;
+    },
+    [doc, applyDocument]
+  );
+
+  const handleParameterDelete = useCallback(
+    (index: number) => {
+      const current = doc.parameters?.[index];
+      if (current) applyDocument(deleteParameter(doc, current.name), `מחיקת הפרמטר ${current.name}`);
+    },
+    [doc, applyDocument]
+  );
+
   const singleSelectedLayerForModifiers = selectedLayers.length === 1 ? selectedLayers[0] : null;
 
   const handleModifiersChange = useCallback(
-    (modifiers: Modifier[]) => {
+    (modifiers: Modifier[], bindings?: Record<string, string>) => {
       const layer = singleSelectedLayerForModifiers;
       if (!layer) return;
-      updateLayer(layer.id, { modifiers } as Partial<DesignLayer>, "עדכון מודיפיירים");
+      updateLayer(
+        layer.id,
+        (bindings ? { modifiers, bindings } : { modifiers }) as Partial<DesignLayer>,
+        "עדכון מודיפיירים"
+      );
     },
     [singleSelectedLayerForModifiers, updateLayer]
   );
@@ -1148,7 +1173,7 @@ function EditorInner() {
               }
               partCount={build.parts.length}
             />
-            <MechanicalDesignPanel parts={build.parts} issues={build.buildResult?.issues ?? []} jobs={jobs} onOpenDrawing={() => setDrawingOpen(true)} />
+            <MechanicalDesignPanel parts={build.parts} issues={build.buildResult?.issues ?? []} jobs={jobs} onOpenDrawing={() => setDrawingOpen(true)} onEditModifier={setEditingModifierId} />
           </Section>
 
           {singleSelectedLayerForModifiers && (
@@ -1184,11 +1209,14 @@ function EditorInner() {
               resolved={parameterTable.values}
               errors={parameterTable.errors}
               onChange={handleParametersChange}
+              usageOf={(name) => parameterUsage(doc, name)}
+              onRename={handleParameterRename}
+              onDelete={handleParameterDelete}
             />
             <ConfigurationsPanel />
           </Section>
 
-          <Section title="היסטוריה">
+          <Section title="היסטוריית ביטולים">
             <HistoryPanel history={state.history} onJump={handleHistoryJump} />
             <div className="mt-2 border-t border-slate-200 pt-2">
               <MemoryPanel stats={memoryStats} onCollect={handleCollectGarbage} />
@@ -1569,12 +1597,15 @@ function EditorInner() {
             (m) => m.id === editingModifierId
           ) ?? null
         }
+        bindings={singleSelectedLayerForModifiers?.bindings}
+        parameters={parameterTable.values}
         onClose={() => setEditingModifierId(null)}
-        onChange={(next) =>
+        onChange={(next, bindings) =>
           handleModifiersChange(
             (singleSelectedLayerForModifiers?.modifiers ?? []).map((m) =>
               m.id === next.id ? next : m
-            )
+            ),
+            bindings
           )
         }
       />

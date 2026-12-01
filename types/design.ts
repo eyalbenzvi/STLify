@@ -669,6 +669,8 @@ export interface ModelIssue {
   location?: { x: number; y: number; z: number };
   /** The layer the issue is about, when it is about one (timeline status). */
   layerId?: string;
+  /** The modifier of that layer the issue is about (code "modifier/failed"). */
+  modifierId?: string;
 }
 
 // ---------------------------------------------------------------------------

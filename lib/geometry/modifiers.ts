@@ -174,6 +174,8 @@ export interface ModifierApplyResult {
   warningsHe: string[];
   /** Hebrew errors, one per modifier that failed. */
   errorsHe: string[];
+  /** The id of the modifier each entry of `errorsHe` is about (same order). */
+  errorModifierIds: string[];
 }
 
 /**
@@ -201,6 +203,7 @@ export function applyModifiers(
 ): ModifierApplyResult {
   const warningsHe: string[] = [];
   const errorsHe: string[] = [];
+  const errorModifierIds: string[] = [];
   let current = solid;
 
   for (const modifier of modifiers) {
@@ -214,6 +217,7 @@ export function applyModifiers(
         const status = current.status();
         current.dispose();
         current = fallback;
+        errorModifierIds.push(modifier.id);
         errorsHe.push(
           `${MODIFIER_NAMES_HE[modifier.kind]}: התוצאה אינה תקינה (${status === "NoError" ? "ריקה" : status})`
         );
@@ -222,6 +226,7 @@ export function applyModifiers(
       fallback.dispose();
     } catch (err) {
       current = fallback;
+      errorModifierIds.push(modifier.id);
       errorsHe.push(
         `${MODIFIER_NAMES_HE[modifier.kind]}: ${
           err instanceof OpError ? err.messageHe : err instanceof Error ? err.message : String(err)
@@ -230,7 +235,7 @@ export function applyModifiers(
     }
   }
 
-  return { solid: current, warningsHe, errorsHe };
+  return { solid: current, warningsHe, errorsHe, errorModifierIds };
 }
 
 function applyOne(
