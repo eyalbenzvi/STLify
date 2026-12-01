@@ -41,6 +41,8 @@ export type EditorTool =
   | "measure"
   | "placeOnSurface"
   | "drainHole"
+  /** One click on a body, handed to the active mechanical-design tool. */
+  | "opPick"
   /** Pick individual faces of one body for direct editing. */
   | "faceSelect";
 

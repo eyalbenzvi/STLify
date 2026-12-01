@@ -93,6 +93,8 @@ import { EditorProvider, useEditor } from "@/components/editor/store";
 import { LayerListPanel } from "@/components/editor/LayerListPanel";
 import { PropertiesPanel } from "@/components/editor/PropertiesPanel";
 import { ToolsPanel } from "@/components/editor/ToolsPanel";
+import { MechanicalDesignPanel } from "@/components/editor/mech/MechanicalDesignPanel";
+import { publishMechPick } from "@/components/editor/mech/pickBus";
 import { AnalysisPanel } from "@/components/editor/AnalysisPanel";
 import { InspectPanel } from "@/components/editor/InspectPanel";
 import { CreatePanel } from "@/components/editor/CreatePanel";
@@ -1138,6 +1140,7 @@ function EditorInner() {
               }
               partCount={build.parts.length}
             />
+            <MechanicalDesignPanel parts={build.parts} issues={build.buildResult?.issues ?? []} jobs={jobs} />
           </Section>
 
           {singleSelectedLayerForModifiers && (
@@ -1306,7 +1309,7 @@ function EditorInner() {
               })
             }
             onCommitTransform={commitTransform}
-            onSurfacePick={handleSurfacePick}
+            onSurfacePick={state.ui.tool === "opPick" ? publishMechPick : handleSurfacePick}
             onAddMeasurement={handleAddMeasurement}
             focusTarget={focusTarget}
             viewPreset={viewPreset}

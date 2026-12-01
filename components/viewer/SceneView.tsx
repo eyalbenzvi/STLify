@@ -413,6 +413,7 @@ function SceneContent(props: SceneViewProps & { onRemoveMeasurement: (id: string
     tool === "measure" ||
     tool === "placeOnSurface" ||
     tool === "drainHole" ||
+    tool === "opPick" ||
     tool === "faceSelect";
 
   const handlePartClick = useCallback(
@@ -440,7 +441,7 @@ function SceneContent(props: SceneViewProps & { onRemoveMeasurement: (id: string
         );
         return;
       }
-      if (tool === "placeOnSurface" || tool === "drainHole") {
+      if (tool === "placeOnSurface" || tool === "drainHole" || tool === "opPick") {
         const face = event.face;
         if (!face || !event.object) return;
         const worldNormal = face.normal
@@ -838,6 +839,11 @@ export function SceneView(
       {props.tool === "drainHole" && (
         <div className="pointer-events-none absolute start-1/2 top-3 -translate-x-1/2 rounded-md bg-teal-600/90 px-3 py-1 text-xs text-white shadow">
           לחצו על פני הגוף במקום שבו ייקדח חור הניקוז
+        </div>
+      )}
+      {props.tool === "opPick" && (
+        <div data-testid="editor-op-pick-hint" className="pointer-events-none absolute start-1/2 top-3 -translate-x-1/2 rounded-md bg-blue-600/90 px-3 py-1 text-xs text-white shadow">
+          לחצו על פאה ישרה של הגוף הנבחר
         </div>
       )}
       {props.printPreview.enabled && (
