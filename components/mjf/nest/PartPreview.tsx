@@ -26,7 +26,7 @@ export function PartPreviewCard({ part, colorIndex, partDensityGCm3 }: PartPrevi
         <div className="flex justify-center rounded-md bg-slate-50">
           <PartThumb part={part} colorIndex={colorIndex} size={200} />
         </div>
-        <p className="mt-2 break-all text-start text-sm font-bold text-slate-800" dir="ltr">
+        <p className="mt-2 break-all text-start text-sm font-bold text-slate-800" dir="auto">
           {part.name}
         </p>
         <dl className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-sm">
@@ -58,7 +58,7 @@ export function PartPreviewSheet({ part, colorIndex, partDensityGCm3, onClose, o
       >
         <div className="max-h-[88dvh] w-full overflow-y-auto rounded-t-2xl bg-white p-4 shadow-xl" onClick={(e) => e.stopPropagation()}>
           <div className="flex items-start gap-3">
-            <p className="min-w-0 flex-1 break-all text-start text-base font-bold text-slate-800" dir="ltr">
+            <p className="min-w-0 flex-1 break-all text-start text-base font-bold text-slate-800" dir="auto">
               {part.name}
             </p>
             <button

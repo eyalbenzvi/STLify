@@ -91,7 +91,7 @@ export function ZonesScene({ settings }: { settings: MjfNestSettings }) {
 export function ZonesOverlay({ shown, onToggle }: { shown: boolean; onToggle: (shown: boolean) => void }) {
   return (
     <div className="absolute bottom-2 start-2 flex max-w-[90%] flex-col gap-1 rounded-md bg-white/90 px-2 py-1.5 text-xs text-slate-700 shadow-sm" style={{ pointerEvents: "auto" }}>
-      <label className="flex items-center gap-1.5">
+      <label className="flex items-center gap-1.5 max-lg:min-h-10 max-lg:gap-2.5">
         <input type="checkbox" checked={shown} data-testid="nest-zones-toggle" onChange={(e) => onToggle(e.target.checked)} />
         הצג אזורים
       </label>

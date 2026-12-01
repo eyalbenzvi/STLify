@@ -169,7 +169,7 @@ export function EditPanel({ editor, buildNumber, nameOf, colorOf, onSave, onExit
                   className={`flex w-full items-center gap-2 rounded px-2 py-1 text-start hover:bg-slate-100 ${key === selected ? "bg-blue-50 ring-1 ring-blue-400" : ""}`}
                 >
                   <span className="h-3 w-3 flex-none rounded-sm" style={{ background: colorOf(r.partId) }} />
-                  <span className="min-w-0 flex-1 truncate" dir="ltr">
+                  <span className="min-w-0 flex-1 truncate" dir="auto">
                     {nameOf(r.partId)} #{r.instance + 1}
                   </span>
                   {r.locked && <span className="flex-none text-xs text-slate-600">🔒 נעול</span>}
@@ -182,7 +182,7 @@ export function EditPanel({ editor, buildNumber, nameOf, colorOf, onSave, onExit
 
       {record && at ? (
         <div className="flex flex-col gap-3 rounded-md border border-slate-200 p-3" data-testid="nest-edit-selected">
-          <p className="truncate text-sm font-bold" dir="ltr">
+          <p className="truncate text-sm font-bold" dir="auto">
             {nameOf(record.partId)} #{record.instance + 1}
           </p>
           <div className="grid grid-cols-3 gap-2">

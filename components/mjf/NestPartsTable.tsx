@@ -79,6 +79,15 @@ export function PartThumb({ part, colorIndex, size }: { part: PoolPart; colorInd
  */
 function PartName({ name }: { name: string }) {
   const long = middleEllipsis(name, 60);
+  // A Hebrew name cut in two inside a left-to-right line has its words
+  // reordered; it stays whole, reads right to left and gives up its end.
+  if (/[\u0590-\u05FF]/.test(name)) {
+    return (
+      <p className="min-w-0 truncate text-right font-medium text-slate-800 max-lg:line-clamp-2 max-lg:whitespace-normal max-lg:break-all" dir="rtl" title={name} data-testid="nest-row-name">
+        {long}
+      </p>
+    );
+  }
   const tailLength = Math.min(11, Math.max(0, long.length - 6));
   const head = long.slice(0, long.length - tailLength);
   const tail = long.slice(long.length - tailLength);

@@ -167,3 +167,34 @@ test("a label field made in part preparation gets a different identifier on ever
   expect(report).toMatch(/<h1>[^<]*<bdi dir="ltr">\d{6}-PA12-01<\/bdi><\/h1>/);
   assertQuiet();
 });
+
+test("a Hebrew file name reads in order, and changing a setting after a result says the result was dropped", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  const { readFileSync } = await import("node:fs");
+  const { sample } = await import("./mjfNestHelpers");
+  await openWithParts(page, [], []);
+  const name = "תושבת מיסב (לקוח אלביט).stl";
+  await page.getByTestId("nest-file-input").setInputFiles([{ name, mimeType: "model/stl", buffer: readFileSync(sample("trimesh_idler_riser.stl")) }]);
+  const shown = page.getByTestId("nest-row-name");
+  await expect(shown).toHaveCount(1);
+  // One run of text, read right to left: split in two inside a left-to-right
+  // line, the words changed places.
+  await expect(shown).toHaveText(name);
+  await expect(shown).toHaveAttribute("dir", "rtl");
+  expect(await shown.locator("span").count()).toBe(0);
+  await expect(page.getByTestId("nest-message-warn")).toContainText("חלק אחד נראה קטן מאוד");
+  await page.getByTestId("nest-confirm-units").click();
+  await expect(page.getByTestId("nest-row-check")).not.toContainText("בבדיקה", { timeout: 90_000 });
+
+  await page.getByTestId("nest-to-settings").click();
+  await page.getByTestId("nest-budget").fill("0");
+  await page.getByTestId("nest-start").click();
+  await expect(page.getByTestId("nest-to-export")).toBeVisible({ timeout: 120_000 });
+  await page.getByTestId("step-settings").click();
+  await expect(page.getByTestId("nest-message-warn")).toHaveCount(0);
+  await page.getByTestId("nest-spacing").fill("8");
+  await page.getByTestId("nest-spacing").blur();
+  await expect(page.getByTestId("step-result")).toBeDisabled();
+  await expect(page.getByTestId("nest-message-warn")).toContainText("ההגדרות השתנו, ולכן תוצאת הקינון הקודמת בוטלה");
+  assertQuiet();
+});
