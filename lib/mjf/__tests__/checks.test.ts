@@ -145,6 +145,21 @@ describe("checkPart", () => {
     expect(text).not.toContain("שוכב");
   });
 
+  it("does not offer to thicken a wall that is already thick enough for the part's length", () => {
+    // 300 × 200 × 12.7: slenderness 24, between half the limit and the limit.
+    // The note stays, but "thicken the thin walls to 7.6 mm" on a 12.7 mm
+    // plate is a fix that finds nothing to do.
+    const near = check(boxMesh(300, 200, 12.7)).findings.find((f) => f.id === "warp");
+    expect(near?.severity).toBe("info");
+    expect(near?.fix).toBeNull();
+    expect(near?.fixHintHe).toContain("אין מה לתקן");
+    expect(near?.fixHintHe).not.toContain("לעבות");
+    // At real risk the proposal is still there.
+    const risky = check(boxMesh(160, 100, 3)).findings.find((f) => f.id === "warp");
+    expect(risky?.severity).toBe("warn");
+    expect(risky?.fix).toBe("thicken");
+  });
+
   it("reports the chamber, warp and close bodies", () => {
     expect(ids(check(boxMesh(700, 20, 20)))).toContain("chamber:error");
     expect(ids(check(boxMesh(300, 200, 3)))).toContain("warp:warn");

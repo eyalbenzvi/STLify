@@ -327,7 +327,7 @@ export function checkPart(
       id: "degenerate-tris",
       severity: "warn",
       titleHe: "משולשים מנוונים",
-      detailHe: `${quality.degenerate.length.toLocaleString("en-US")} משולשים בלי שטח. הם לא נראים, אבל מבלבלים את תוכנת המכונה.`,
+      detailHe: quality.degenerate.length === 1 ? "משולש אחד בלי שטח. הוא לא נראה, אבל מבלבל את תוכנת המכונה." : `${quality.degenerate.length.toLocaleString("en-US")} משולשים בלי שטח. הם לא נראים, אבל מבלבלים את תוכנת המכונה.`,
       fix: "cleanMesh",
       fixLabelHe: "הסר אותם",
       fixHintHe: cleanHint,
@@ -341,7 +341,7 @@ export function checkPart(
       id: "short-edges",
       severity: "info",
       titleHe: "קצוות קצרים מאוד",
-      detailHe: `${quality.shortEdgeCount.toLocaleString("en-US")} קצוות קצרים מ-${rules.shortEdgeMm} מ״מ (הקצר ביותר ${quality.shortestEdgeMm.toExponential(1)} מ״מ).`,
+      detailHe: `${quality.shortEdgeCount === 1 ? "קצה אחד קצר" : `${quality.shortEdgeCount.toLocaleString("en-US")} קצוות קצרים`} מ-${rules.shortEdgeMm} מ״מ (הקצר ביותר ${quality.shortestEdgeMm.toExponential(1)} מ״מ).`,
       fix: "cleanMesh",
       fixLabelHe: "אחד קודקודים סמוכים",
       fixHintHe: cleanHint,
@@ -355,7 +355,7 @@ export function checkPart(
       id: "sliver-faces",
       severity: "info",
       titleHe: "פאות דקיקות",
-      detailHe: `${quality.slivers.length.toLocaleString("en-US")} משולשים ביחס רוחב-אורך מעל 1:${rules.sliverAspectRatio}.`,
+      detailHe: `${quality.slivers.length === 1 ? "משולש אחד" : `${quality.slivers.length.toLocaleString("en-US")} משולשים`} ביחס רוחב-אורך מעל 1:${rules.sliverAspectRatio}.`,
       fix: "cleanMesh",
       fixLabelHe: "נקה פאות דקיקות",
       fixHintHe: cleanHint,
@@ -795,10 +795,14 @@ export function checkPart(
       detailHe: `אורך ${mm(longest)} מ״מ ודופן טיפוסית ${mm(typicalWall)} מ״מ. חלקים גדולים ודקי-דופן נוטים להתעקם בקירור. הקפידו על קירור מלא לפני הפירוק.`,
       // Thickening is offered only where it is a modest change; asking a
       // 2 mm cover to become 8 mm thick is a redesign, not a fix.
-      fix: warpTargetMm <= Math.max(typicalWall * 2, 3) ? "thicken" : null,
+      fix: !warpRisk ? null : warpTargetMm <= Math.max(typicalWall * 2, 3) ? "thicken" : null,
       fixTargetMm: warpTargetMm,
       fixHintHe:
-        warpTargetMm <= Math.max(typicalWall * 2, 3)
+        // Below the risk line the typical wall is already as thick as the
+        // rule asks: there is nothing to thicken, and saying so is the hint.
+        !warpRisk
+          ? `אין מה לתקן בחלק: הדופן הטיפוסית (${mm(typicalWall)} מ״מ) עבה מספיק לאורך הזה. החלק קרוב לתחום הסיכון, ולכן כדאי לקנן אותו שטוח ולתת לו קירור מלא.`
+          : warpTargetMm <= Math.max(typicalWall * 2, 3)
           ? `הפתרון: לעבות את הדפנות הדקות ל-${warpTargetMm.toFixed(1)} מ״מ, העובי שמוציא חלק באורך הזה מתחום הסיכון. החלק יהיה כבד יותר; החלופה היא צלעות חיזוק.`
           : `הפתרון: להוסיף בתוכנת התכן צלעות חיזוק לאורך הצלע הארוכה, או לחלק את החלק לשניים קצרים מ-${rules.warpMinLengthMm} מ״מ. עיבוי הדופן לבדו אינו מעשי כאן: נדרשים ${warpTargetMm.toFixed(1)} מ״מ במקום ${mm(typicalWall)}.`,
       overlay: null,
