@@ -7,9 +7,12 @@
  * See ./registry.ts. Only this area's owner edits this file.
  */
 
+import { FeatureLayerProps } from "@/components/editor/sketch/FeatureForms";
 import { SketchLayerProps } from "@/components/editor/sketch/SketchLayerProps";
 import type { LayerKindPanels } from "./registry";
 
 export const sketchLayerPanels: LayerKindPanels = {
   csketch: SketchLayerProps,
+  extrudeFeature: FeatureLayerProps,
+  revolveFeature: FeatureLayerProps,
 };

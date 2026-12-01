@@ -283,6 +283,16 @@ export function extractProfile(sketch: SketchData, settings: ProfileSettings = D
     contours.push(contour);
   }
 
+  const hit = findCrossing(contours);
+  if (hit) {
+    return {
+      ok: false,
+      reason: "selfIntersect",
+      at: hit,
+      messageHe: `הפרופיל חוצה את עצמו בנקודה ${at(hit)}. תקנו את הסקיצה כך שהקווים לא ייחתכו.`,
+    };
+  }
+
   for (const contour of contours) {
     if (contour.length < 3 || Math.abs(signedArea(contour)) < 1e-9) {
       return {
@@ -292,16 +302,6 @@ export function extractProfile(sketch: SketchData, settings: ProfileSettings = D
         messageHe: `הפרופיל סביב ${at(contour[0])} אינו תוחם שטח.`,
       };
     }
-  }
-
-  const hit = findCrossing(contours);
-  if (hit) {
-    return {
-      ok: false,
-      reason: "selfIntersect",
-      at: hit,
-      messageHe: `הפרופיל חוצה את עצמו בנקודה ${at(hit)}. תקנו את הסקיצה כך שהקווים לא ייחתכו.`,
-    };
   }
 
   // Outer loops counter-clockwise, holes clockwise, by nesting depth.

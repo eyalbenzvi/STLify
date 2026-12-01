@@ -7,13 +7,14 @@
  * Import is strictly validating and never executes anything from the file:
  * JSON.parse → structural validation with per-field type checks → number
  * sanitation → meshes re-registered in the session store under fresh ids.
- * Unknown schema versions fail with a clear Hebrew error; a migration hook
- * is in place for future versions.
+ * Newer schema versions fail with a clear Hebrew error; older supported
+ * ones (v3) are migrated on import (`migrateRaw`).
  */
 
 import type {
   BaseMode,
   CalibrationSettings,
+  DesignConfiguration,
   DesignDocument,
   DesignLayer,
   FacePaint,
@@ -51,6 +52,11 @@ const WARN_TOTAL_TRIANGLES = 800_000;
 /** Cap on painted-region bookkeeping in one file. */
 const MAX_PAINT_REGIONS = 16;
 const MAX_PAINT_TRIANGLES = 2_000_000;
+/** Schema v4 caps: inputs of one layer, configurations in one document. */
+const MAX_LAYER_INPUTS = 16;
+const MAX_CONFIGURATIONS = 64;
+/** The oldest schema this build can still read (migrated on import). */
+const OLDEST_SUPPORTED_SCHEMA = 3;
 
 export class DesignFileError extends Error {
   constructor(readonly messageHe: string) {
@@ -365,6 +371,56 @@ function sanitizeBevel(value: unknown): { enabled: boolean; sizeMm: number; segm
   };
 }
 
+/** Schema v4: a layer's `inputs` and `mergeInto`, present only when the file has them. */
+function sanitizeTimelineRefs(raw: Record<string, unknown>): {
+  inputs?: string[];
+  mergeInto?: { layerId: string; mode: "add" | "cut" };
+} {
+  const out: { inputs?: string[]; mergeInto?: { layerId: string; mode: "add" | "cut" } } = {};
+  if (Array.isArray(raw.inputs)) {
+    const inputs = raw.inputs
+      .filter((id): id is string => typeof id === "string" && id.length > 0)
+      .slice(0, MAX_LAYER_INPUTS)
+      .map((id) => boundedString(id, "", 80));
+    if (inputs.length > 0) out.inputs = inputs;
+  }
+  if (isRecord(raw.mergeInto) && typeof raw.mergeInto.layerId === "string" && raw.mergeInto.layerId) {
+    out.mergeInto = {
+      layerId: boundedString(raw.mergeInto.layerId, "", 80),
+      mode: raw.mergeInto.mode === "cut" ? "cut" : "add",
+    };
+  }
+  return out;
+}
+
+/** Schema v4: named sets of parameter values. */
+function sanitizeConfigurations(value: unknown, warningsHe: string[]): DesignConfiguration[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const out: DesignConfiguration[] = [];
+  const seen = new Set<string>();
+  let skipped = 0;
+  for (const raw of value.slice(0, MAX_CONFIGURATIONS)) {
+    if (!isRecord(raw)) {
+      skipped++;
+      continue;
+    }
+    let id = boundedString(raw.id, "", 60) || `config_${out.length + 1}`;
+    while (seen.has(id)) id = `${id}_`;
+    seen.add(id);
+    const values: Record<string, number> = {};
+    if (isRecord(raw.values)) {
+      for (const [name, number] of Object.entries(raw.values).slice(0, 128)) {
+        if (typeof number !== "number" || !Number.isFinite(number)) continue;
+        if (name === "__proto__" || name === "constructor" || name === "prototype") continue;
+        values[boundedString(name, "", 64)] = number;
+      }
+    }
+    out.push({ id, name: boundedString(raw.name, `תצורה ${out.length + 1}`, 60), values });
+  }
+  if (skipped > 0) warningsHe.push(`${skipped} תצורות לא תקינות דולגו`);
+  return out.length > 0 ? out : undefined;
+}
+
 const LAYER_TYPES = new Set([
   "base",
   "text",
@@ -414,6 +470,9 @@ function sanitizeLayer(
     transform: sanitizeTransform(raw.transform),
     previewOpacity: Math.max(0.05, Math.min(finiteNumber(raw.previewOpacity, 1), 1)),
     facePaint: sanitizeFacePaint(raw.facePaint),
+    // Schema v4 (optional). Like parentId, these still hold the FILE's layer
+    // ids here and are remapped once every layer has its new id.
+    ...sanitizeTimelineRefs(raw),
   };
   const combine = COMBINE_MODES.has(String(raw.combine))
     ? (String(raw.combine) as "raised" | "engraved" | "inlay" | "standalone")
@@ -736,9 +795,29 @@ function sanitizeMaterialSlots(value: unknown): MaterialSlot[] {
   return slots.length > 0 ? slots : structuredClone(DEFAULT_MATERIAL_SLOTS);
 }
 
-/** Hook for future schema migrations (v3 is the first portable schema). */
-function migrateRaw(raw: Record<string, unknown>): Record<string, unknown> {
-  return raw;
+/**
+ * Schema migrations, one step per version.
+ *
+ * 3 → 4 (parametric core): v4 only ADDS optional fields — `inputs` and
+ * `mergeInto` on layers; `configurations`, `activeConfigurationId` and
+ * `timelineEndLayerId` on the document; the layer kinds "csketch",
+ * "extrudeFeature" and "revolveFeature"; and dotted paths as binding keys.
+ * A v3 file has none of them, so the step is the version stamp alone and a
+ * v3 design opens exactly as it did.
+ */
+const MIGRATIONS: Record<number, (raw: Record<string, unknown>) => Record<string, unknown>> = {
+  3: (raw) => ({ ...raw, schemaVersion: 4 }),
+};
+
+/** Bring a file of an older (supported) schema up to the current one. */
+function migrateRaw(raw: Record<string, unknown>, fromVersion: number): Record<string, unknown> {
+  let current = raw;
+  for (let version = fromVersion; version < DESIGN_SCHEMA_VERSION; version++) {
+    const step = MIGRATIONS[version];
+    if (!step) throw new DesignFileError("גרסת קובץ העיצוב אינה נתמכת");
+    current = step(current);
+  }
+  return current;
 }
 
 /** Parse and validate a design file; registers meshes in the session store. */
@@ -758,11 +837,11 @@ export function importDesignFile(jsonText: string): DesignFileImportResult {
       `קובץ העיצוב נוצר בגרסה חדשה יותר (סכימה ${version}) — עדכנו את האפליקציה`
     );
   }
-  if (version < DESIGN_SCHEMA_VERSION) {
+  if (version < OLDEST_SUPPORTED_SCHEMA || !Number.isInteger(version)) {
     // v3 is the first portable schema; anything lower is unknown.
     throw new DesignFileError("גרסת קובץ העיצוב אינה נתמכת");
   }
-  const migrated = migrateRaw(raw);
+  const migrated = migrateRaw(raw, version);
 
   const warningsHe: string[] = [];
 
@@ -855,6 +934,15 @@ export function importDesignFile(jsonText: string): DesignFileImportResult {
     warningsHe.push(`${droppedParents} קישורי הורה לא תקינים נותקו`);
   }
 
+  // Schema v4: timeline references onto the new ids. A reference to a layer
+  // that is not in the file is KEPT as a dangling id, so the feature fails
+  // visibly at build time instead of silently building from something else.
+  const remapRef = (id: string): string => layerIdMap.get(id) ?? `missing_${id}`;
+  for (const layer of layers) {
+    if (layer.inputs) layer.inputs = layer.inputs.map(remapRef);
+    if (layer.mergeInto) layer.mergeInto = { ...layer.mergeInto, layerId: remapRef(layer.mergeInto.layerId) };
+  }
+
   const baseMode: BaseMode = rawDoc.baseMode === "withBase" ? "withBase" : "baseless";
 
   const custom = isRecord(rawDoc.customPrintability) ? rawDoc.customPrintability : null;
@@ -902,6 +990,17 @@ export function importDesignFile(jsonText: string): DesignFileImportResult {
     calibration: sanitizeCalibration(rawDoc.calibration),
     customPrinters: sanitizeCustomPrinters(rawDoc.customPrinters),
   };
+  // Schema v4 document fields: added only when the file has them.
+  const configurations = sanitizeConfigurations(rawDoc.configurations, warningsHe);
+  if (configurations) {
+    document.configurations = configurations;
+    const active = typeof rawDoc.activeConfigurationId === "string" ? rawDoc.activeConfigurationId : null;
+    document.activeConfigurationId = configurations.some((c) => c.id === active) ? active : null;
+  }
+  if (typeof rawDoc.timelineEndLayerId === "string") {
+    const end = layerIdMap.get(rawDoc.timelineEndLayerId);
+    if (end && idsInDocument.has(end)) document.timelineEndLayerId = end;
+  }
 
   if (document.layers.length === 0) {
     warningsHe.push("קובץ העיצוב לא הכיל שכבות תקינות");

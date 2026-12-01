@@ -5,9 +5,14 @@
  * import cycles. Only this area's owner edits this file.
  */
 
+import { extrudeFeatureLayerKind, revolveFeatureLayerKind } from "@/lib/sketch/featureLayers";
 import { constraintSketchLayerKind } from "@/lib/sketch/sketchLayer";
 import type { RegisteredLayerKind, RegisteredModifierKind } from "../define";
 
-export const sketchLayerKinds: RegisteredLayerKind[] = [constraintSketchLayerKind];
+export const sketchLayerKinds: RegisteredLayerKind[] = [
+  constraintSketchLayerKind,
+  extrudeFeatureLayerKind,
+  revolveFeatureLayerKind,
+];
 
 export const sketchModifierKinds: RegisteredModifierKind[] = [];

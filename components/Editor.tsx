@@ -101,6 +101,7 @@ import { CalibrationPanel, CustomPrinterPanel } from "@/components/editor/Calibr
 import { JobProgressOverlay } from "@/components/editor/JobProgressOverlay";
 import { EditorHeader } from "@/components/editor/EditorHeader";
 import { SketchModeHost } from "@/components/editor/sketch/SketchModeHost";
+import { TimelineSection } from "@/components/editor/sketch/TimelinePanel";
 import {
   HistoryPanel,
   MemoryPanel,
@@ -1061,6 +1062,8 @@ function EditorInner() {
               onReparent={handleReparent}
             />
           </Section>
+
+          <TimelineSection issues={build.buildResult?.issues ?? []} building={build.status === "building"} />
 
           {singleSelectedLayer && (
             <Section title={`מאפיינים — ${singleSelectedLayer.name}`}>
