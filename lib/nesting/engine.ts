@@ -28,7 +28,7 @@ import { meshDataBounds, meshDataVolume } from "@/lib/geometry/meshData";
 import type { MjfMachineProfile } from "@/lib/mjf/profiles";
 import { DEFAULT_NEST_SETTINGS, wallMargins, type MjfNestSettings, type NestZone } from "./settings";
 import { Container } from "./container";
-import { RX45, RY45, RZ45, axisPermutations, meshExtent, minBoxOrientation, multiply3, sameMatrix } from "./extraOrientations";
+import { RX45, RY45, RZ45, axisPermutations, isQualityLean, meshExtent, minBoxOrientation, multiply3, sameMatrix } from "./extraOrientations";
 import { ORIENTATIONS, allowedOrientations, rotateMesh, rotatedExtent } from "./orientations";
 import { buildPartMask, type PartMask, type RowMask } from "./partMask";
 import type {
@@ -93,6 +93,8 @@ interface PreparedPart {
   extents: { x: number; y: number; z: number }[];
   /** Orientation indices allowed by the mode AND fitting the chamber. */
   orientations: number[];
+  /** Entries of `matrices` that are the quality lean of a flat part. */
+  tiltIndices: Set<number>;
   /** Why no orientation is available, when `orientations` is empty. */
   blocked: UnplacedReason | null;
   /** A more specific explanation than the reason's stock text. */
@@ -310,6 +312,53 @@ function prepareParts(parts: NestPart[], frame: Frame, settings: MjfNestSettings
     let blocked: UnplacedReason | null = null;
     let blockedHe: string | undefined;
 
+    // Quality orientation, for a part the operator gave no instruction for.
+    // The machine is least accurate along Z, so long dimensions belong in
+    // the XY plane; and a large face lying exactly in the layer plane shows
+    // the layers, so a flat part leans a little. The lean is about the
+    // part's LONG horizontal axis: that axis stays exactly in XY, and the
+    // build height grows by the short side's share only.
+    const tiltIndices = new Set<number>();
+    if (settings.autoOrientation === "quality" && part.orientation === "free" && !part.keepOrientation) {
+      const sorted = [sizeMm.x, sizeMm.y, sizeMm.z].sort((p, q) => p - q);
+      const flat = sorted[1] > 0 && sorted[0] / sorted[1] <= settings.flatRatio;
+      const lying = allowedOrientations("flat", sizeMm);
+      let chosen: number[] = [];
+      if (flat && settings.tiltDeg > 0) {
+        const a = (settings.tiltDeg * Math.PI) / 180;
+        const c = Math.cos(a), sn = Math.sin(a);
+        const seen = new Set<string>();
+        for (const i of lying) {
+          const e = extents[i];
+          for (const sign of [1, -1]) {
+            const k = sn * sign;
+            const lean = e.x >= e.y ? [1, 0, 0, 0, c, -k, 0, k, c] : [c, 0, k, 0, 1, 0, -k, 0, c];
+            const m = multiply3(lean, ORIENTATIONS[i]);
+            const key = m.map((v) => v.toFixed(4)).join(",");
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const ext = meshExtent(part.mesh, m);
+            if (ext.x > usable.x + 1e-6 || ext.y > usable.y + 1e-6 || ext.z > usable.z + 1e-6) continue;
+            matrices.push(m);
+            extents.push(ext);
+            tiltIndices.add(matrices.length - 1);
+            chosen.push(matrices.length - 1);
+          }
+        }
+        // Both long-axis directions and both lean signs before a second flip.
+        chosen = chosen.slice(0, Math.max(4, settings.orientationSamples));
+      }
+      // A flat part too large to lean lies flat; anything else keeps its
+      // longest dimension out of Z where the chamber allows it.
+      if (chosen.length === 0 && flat) chosen = sampleOrientations(lying.filter(fits), sizeMm, settings.orientationSamples);
+      if (chosen.length === 0) {
+        const tol = sorted[2] * 0.01 + 1e-6;
+        const cubic = sorted[2] - sorted[1] <= tol;
+        if (!cubic) chosen = sampleOrientations(byMode.filter((i) => fits(i) && extents[i].z < sorted[2] - tol), sizeMm, settings.orientationSamples);
+      }
+      if (chosen.length > 0) orientations = chosen;
+    }
+
     // Off-axis candidates, only where they are worth their stair-stepping.
     const dims = [sizeMm.x, sizeMm.y, sizeMm.z].sort((p, q) => p - q);
     const slender = dims[1] > 0 && dims[2] / dims[1] >= settings.slenderRatio;
@@ -354,6 +403,7 @@ function prepareParts(parts: NestPart[], frame: Frame, settings: MjfNestSettings
       matrices,
       extents,
       orientations,
+      tiltIndices,
       blocked,
       blockedHe,
       // Each part grows by half its size times the excess on every side; the
@@ -643,7 +693,11 @@ function toPlacement(rec: PlacedRecord, frame: Frame): Placement {
     translationMm: t,
     boundsMm: { min, max: [min[0] + m.extentMm.x, min[1] + m.extentMm.y, min[2] + m.extentMm.z] },
     ...(rec.locked ? { locked: true } : {}),
-    ...(rec.orientation >= ORIENTATIONS.length ? { diagonal: true } : {}),
+    ...(rec.instance.prepared.tiltIndices.has(rec.orientation)
+      ? { tilted: true }
+      : rec.orientation >= ORIENTATIONS.length
+        ? { diagonal: true }
+        : {}),
   };
 }
 
@@ -1428,7 +1482,7 @@ export function editRecordPlacement(r: EditRecord, frame: NestFrame): Placement 
     translationMm: [m.offsetMm.x + min[0], m.offsetMm.y + min[1], m.offsetMm.z + min[2]],
     boundsMm: { min, max: [min[0] + m.extentMm.x, min[1] + m.extentMm.y, min[2] + m.extentMm.z] },
     ...(r.locked ? { locked: true } : {}),
-    ...(axis < 0 ? { diagonal: true } : {}),
+    ...(axis >= 0 ? {} : isQualityLean(r.rotation) ? { tilted: true } : { diagonal: true }),
   };
 }
 

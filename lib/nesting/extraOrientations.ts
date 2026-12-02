@@ -40,6 +40,17 @@ export function sameMatrix(a: Matrix3, b: Matrix3, tol = 1e-6): boolean {
 }
 
 /** True when every entry is 0 or ±1: one of the 24 cube rotations. */
+/**
+ * A lean of less than 30° out of an axis-aligned pose about a horizontal
+ * axis: what the quality orientation gives a flat part. (45° about the
+ * vertical, or a 45° lean, are the "diagonal" poses and are not this.)
+ */
+export function isQualityLean(m: Matrix3): boolean {
+  if (isAxisAligned(m)) return false;
+  const up = Math.max(Math.abs(m[6]), Math.abs(m[7]), Math.abs(m[8]));
+  return up > 0.866 && up < 1 - 1e-9;
+}
+
 export function isAxisAligned(m: Matrix3): boolean {
   return m.every((v) => Math.abs(v) < 1e-6 || Math.abs(Math.abs(v) - 1) < 1e-6);
 }

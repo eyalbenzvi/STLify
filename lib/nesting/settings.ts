@@ -19,6 +19,14 @@ export interface NestZone {
 
 /** When the extra (off-axis) orientations of F-10 are tried. */
 export type DiagonalMode = "blocked" | "slender" | "never";
+/**
+ * How a part with no orientation instruction is turned.
+ * "quality": for the print — long dimensions in the XY plane, where the
+ * machine is most accurate, and flat parts leaning a little so that their
+ * large faces do not lie exactly in the layer plane.
+ * "density": whatever packs best (the behaviour before this setting existed).
+ */
+export type AutoOrientation = "quality" | "density";
 
 /** Build-level nesting parameters. */
 export interface MjfNestSettings {
@@ -84,6 +92,13 @@ export interface MjfNestSettings {
   /** Enforce `heatAreaWarnPct` as a hard cap while placing. */
   heatEnforce: boolean;
 
+  // --- Automatic orientation of parts with no instruction ---
+  autoOrientation: AutoOrientation;
+  /** Lean of a flat part out of the XY plane, degrees (quality mode). */
+  tiltDeg: number;
+  /** A part is "flat" when smallest / middle dimension is at most this. */
+  flatRatio: number;
+
   // --- F-10: extra orientations ---
   diagonalMode: DiagonalMode;
   /** Longest / middle dimension from which a part counts as slender. */
@@ -145,6 +160,9 @@ export const DEFAULT_NEST_SETTINGS: MjfNestSettings = {
   heatLocalWarnPct: 100,
   heatLocalWindowMm: 50,
   heatEnforce: false,
+  autoOrientation: "quality",
+  tiltDeg: 15,
+  flatRatio: 0.5,
   diagonalMode: "blocked",
   slenderRatio: 4,
   cageGapMm: 2,
@@ -198,6 +216,9 @@ export function sanitizeNestSettings(raw: unknown): MjfNestSettings {
     else if (typeof dv === "boolean") out[key] = typeof v === "boolean" ? v : dv;
   }
   out.diagonalMode = r.diagonalMode === "slender" || r.diagonalMode === "never" ? r.diagonalMode : "blocked";
+  out.autoOrientation = r.autoOrientation === "density" ? "density" : "quality";
+  out.tiltDeg = Math.min(45, Math.max(0, out.tiltDeg as number));
+  out.flatRatio = Math.min(1, Math.max(0.05, out.flatRatio as number));
   const zones = (Array.isArray(r.zones) ? r.zones : []).map(sanitizeZone).filter((z): z is NestZone => z !== null);
   // At most one samples box.
   let seenSamples = false;

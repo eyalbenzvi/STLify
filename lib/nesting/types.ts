@@ -106,6 +106,8 @@ export interface Placement {
   locked?: boolean;
   /** Placed in an off-axis orientation (F-10). */
   diagonal?: boolean;
+  /** A flat part leaning out of the XY plane on purpose, for print quality. */
+  tilted?: boolean;
 }
 
 /** The three fused-area measures of a build (F-07). Estimates, not HP data. */

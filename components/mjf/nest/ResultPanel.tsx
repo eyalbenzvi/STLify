@@ -61,6 +61,7 @@ export function ResultPanel(props: ResultPanelProps) {
   const { result, build, activeBuild, onSelectBuild, nameOf, lateUrgent, notes, interlock, plan, formatMoney, onToExport, onToSettings, debugPanel } = props;
   const anyViolation = result.builds.some((b) => b.spacingViolations.length > 0);
   const diagonalCount = result.builds.reduce((n, b) => n + b.placements.filter((p) => p.diagonal).length, 0);
+  const tiltedCount = result.builds.reduce((n, b) => n + b.placements.filter((p) => p.tilted).length, 0);
   const waiting = result.unplaced.length > 0 && result.unplaced.every((u) => u.reason === "nextBuild" || u.reason === "filler");
   return (
     <div className="flex flex-col gap-3">
@@ -90,6 +91,11 @@ export function ResultPanel(props: ResultPanelProps) {
         </Notice>
       )}
       {notes}
+      {tiltedCount > 0 && (
+        <Notice tone="info" testId="nest-tilt-summary">
+          {tiltedCount === 1 ? "חלק שטוח אחד הוטה" : `${tiltedCount} חלקים שטוחים הוטו`} מעט ממישור XY, כדי שהפאות הגדולות לא יודפסו בדיוק במישור השכבות. הצלע הארוכה נשארת במישור XY, שבו המכונה מדויקת יותר. לשינוי: ״כיוון אוטומטי״ בהגדרות המתקדמות, או ״שוכב״ בשורת החלק.
+        </Notice>
+      )}
       {diagonalCount > 0 && (
         <Notice tone="info" testId="nest-diagonal-summary">
           {diagonalCount === 1 ? "חלק אחד שובץ" : `${diagonalCount} חלקים שובצו`} באלכסון. סיבוב באלכסון משאיר מדרגות על פאות ישרות.

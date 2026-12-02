@@ -181,6 +181,22 @@ export function SettingsPanel(props: SettingsPanelProps) {
           </label>
         </div>
         <label className="mt-3 flex flex-col gap-1 text-sm">
+          <span className="text-slate-600">כיוון אוטומטי (לחלק שכיוון ההדפסה שלו ״חופשי״)</span>
+          <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm max-lg:min-h-11" value={settings.autoOrientation} data-testid="nest-auto-orientation" onChange={(e) => set("autoOrientation", e.target.value as MjfNestSettings["autoOrientation"])}>
+            <option value="quality">לפי איכות הדפסה</option>
+            <option value="density">לפי צפיפות בלבד</option>
+          </select>
+          <span className="text-xs leading-snug text-slate-400">
+            איכות: הצלע הארוכה במישור XY (ציר Z פחות מדויק), וחלק שטוח מוטה מעט כדי שהפאות הגדולות לא יודפסו בדיוק במישור השכבות. צפיפות: הכיוון שנכנס הכי טוב, בלי התחשבות באיכות.
+          </span>
+        </label>
+        {settings.autoOrientation === "quality" && (
+          <div className="mt-3 grid grid-cols-2 gap-3">
+            <NumberInput labelHe="הטיית חלק שטוח" unitHe="°" value={settings.tiltDeg} min={0} max={45} step={1} testId="nest-tilt-deg" onChange={(v) => set("tiltDeg", v)} />
+            <NumberInput labelHe="חלק שטוח: עובי עד" unitHe="% מהרוחב" value={Math.round(settings.flatRatio * 100)} min={5} max={100} step={5} testId="nest-flat-ratio" onChange={(v) => set("flatRatio", v / 100)} />
+          </div>
+        )}
+        <label className="mt-3 flex flex-col gap-1 text-sm">
           <span className="text-slate-600">זוויות ביניים</span>
           <select className="rounded-md border border-slate-300 px-2 py-1.5 text-sm max-lg:min-h-11" value={settings.diagonalMode} data-testid="nest-diagonal" onChange={(e) => set("diagonalMode", e.target.value as MjfNestSettings["diagonalMode"])}>
             <option value="blocked">רק לחלק שלא נכנס אחרת</option>
