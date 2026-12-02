@@ -46,7 +46,10 @@ export interface PoolPart {
 
 export interface Derived {
   mesh: MeshData;
+  /** Coarse proxy, for builds with very many copies. */
   display: MeshData;
+  /** What the part looks like: for thumbnails, previews and small builds. */
+  preview: MeshData;
   sizeMm: { x: number; y: number; z: number };
   volumeMm3: number;
 }
@@ -58,6 +61,26 @@ export const ORIENTATION_OPTIONS: { value: OrientationMode; labelHe: string; hin
   { value: "zOnly", labelHe: "סיבוב אופקי בלבד", hintHe: "כפי שנטען, עם סיבוב סביב הציר האנכי" },
   { value: "locked", labelHe: "נעול", hintHe: "בדיוק כפי שנטען" },
 ];
+
+/** Detail of a part drawn once, or a few times: enough to look like itself. */
+export const PREVIEW_TRIANGLES = 80_000;
+/** Triangles a build view may put on screen over all copies of all parts. */
+export const SCENE_TRIANGLES = 2_500_000;
+
+/**
+ * A mesh at about `maxTriangles`, cached in power-of-two steps so that a
+ * part drawn in builds of different sizes does not grow a proxy per size.
+ */
+const detailCache = new WeakMap<MeshData, Map<number, MeshData>>();
+export function detailOf(mesh: MeshData, maxTriangles: number): MeshData {
+  if (mesh.indices.length / 3 <= maxTriangles) return mesh;
+  const step = 2 ** Math.floor(Math.log2(Math.max(500, maxTriangles)));
+  let byStep = detailCache.get(mesh);
+  if (!byStep) detailCache.set(mesh, (byStep = new Map()));
+  let out = byStep.get(step);
+  if (!out) byStep.set(step, (out = displayProxy(mesh, step)));
+  return out;
+}
 
 /** Display proxies of composite (cage) meshes, which exist only in a result. */
 const proxyCache = new WeakMap<MeshData, MeshData>();
@@ -80,7 +103,7 @@ export function derive(p: { rawMesh: MeshData; unit: LengthUnit }): Derived {
   if (!value) {
     const mesh = toMillimetres(p.rawMesh, p.unit);
     const props = massProperties(mesh);
-    value = { mesh, display: displayProxy(mesh, 3000), sizeMm: props.sizeMm, volumeMm3: props.volumeMm3 };
+    value = { mesh, display: displayProxy(mesh, 3000), preview: displayProxy(mesh, PREVIEW_TRIANGLES), sizeMm: props.sizeMm, volumeMm3: props.volumeMm3 };
     byUnit.set(p.unit, value);
   }
   return value;

@@ -61,7 +61,7 @@ type SortMode = "loaded" | "order" | "size" | "problems";
 
 /** Shaded preview image of a part; a neutral box until it can be drawn. */
 export function PartThumb({ part, colorIndex, size }: { part: PoolPart; colorIndex: number; size: number }) {
-  const display = derive(part).display;
+  const display = derive(part).preview;
   const url = useMemo(() => renderThumbnail(display, size, partColor(colorIndex)), [display, size, colorIndex]);
   return url ? (
     // A data URL drawn on a canvas: next/image has nothing to optimise here.

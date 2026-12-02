@@ -49,7 +49,7 @@ import { importErrorTextHe, isPartFileName, loadPartFile, normalizePartName, PAR
 import { NEST_POOL_KEY, PREP_HANDOFF_KEY, PREP_RETURN_KEY, storeDelete, storeGet, storeSet } from "@/lib/parts/poolStore";
 import { MjfViewer, type ViewerInstances } from "./MjfViewer";
 import { NestPartsTable } from "./NestPartsTable";
-import { derive, newId, proxyOf, type PoolPart } from "./nestPool";
+import { derive, detailOf, newId, PREVIEW_TRIANGLES, SCENE_TRIANGLES, type PoolPart } from "./nestPool";
 import { StepImportPanel } from "./StepImportPanel";
 import {
   DropZone,
@@ -519,6 +519,9 @@ export function NestModule() {
       groups.set(key, g);
     });
     const out: ViewerInstances[] = [];
+    // The whole view shares one triangle budget: a handful of copies are
+    // drawn as they really look, thousands of copies are drawn coarser.
+    const perCopy = Math.max(1500, Math.min(PREVIEW_TRIANGLES, Math.floor(SCENE_TRIANGLES / Math.max(1, viewPlacements.length))));
     // Isolating a kit shows its members.
     const isolated = isolate ? new Set([isolate, ...(result?.kits?.find((k) => k.kitId === isolate)?.contents.map((c) => c.partId) ?? [])]) : null;
     for (const [key, { partId, state, list }] of groups) {
@@ -530,7 +533,7 @@ export function NestModule() {
       list.forEach((pi, n) => placementMatrix(viewPlacements[pi].rotation, viewPlacements[pi].translationMm, matrices, n * 16));
       out.push({
         key,
-        mesh: part ? derive(part).display : proxyOf((composite as NestPart).mesh),
+        mesh: detailOf(part ? derive(part).mesh : (composite as NestPart).mesh, perCopy),
         color: state === "selected" ? "#2563eb" : state === "locked" ? "#334155" : colorOf(partId),
         matrices,
       });
@@ -780,7 +783,7 @@ export function NestModule() {
       colorOf,
       thumbnailOf: (partId) => {
         const part = pool.find((p) => p.id === partId);
-        return part ? renderThumbnail(derive(part).display, 48, colorOf(partId)) : null;
+        return part ? renderThumbnail(derive(part).preview, 48, colorOf(partId)) : null;
       },
       orderedOf: (partId) => pool.find((p) => p.id === partId)?.quantity ?? 1,
       extraReportSections: [
