@@ -42,6 +42,9 @@ test("a kit is nested as one block and exported as its parts, scaled, identified
   await page.getByTestId("nest-budget").fill("0");
   await page.getByTestId("nest-advanced").locator("summary").first().click();
   await expect(page.getByTestId("nest-diagonal")).toHaveValue("blocked");
+  // The matrices are checked below as axis-aligned turns times the scale,
+  // so the parts are packed level here; the quality lean is tested elsewhere.
+  await page.getByTestId("nest-auto-orientation").selectOption("density");
 
   // Calibration: typed factors are clamped to the material's range.
   await page.getByTestId("nest-scale").locator("summary").first().click();

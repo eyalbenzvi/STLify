@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_NEST_SETTINGS, getMjfMachine, type MjfNestSettings } from "@/lib/mjf/profiles";
 import { boxMesh, mergeMeshes } from "@/lib/testing/meshFixtures";
 import { Container } from "../container";
-import { nestBuilds } from "../engine";
+import { editBuild, nestBuilds } from "../engine";
 import { ORIENTATIONS, allowedOrientations, rotateMesh } from "../orientations";
 import { buildPartMask } from "../partMask";
 import type { BuildResult, NestPart, Placement } from "../types";
@@ -140,9 +140,82 @@ describe("nestBuilds", () => {
   });
 
   it("fills the floor before stacking", async () => {
-    const result = await nestBuilds([part("a", [50, 50, 10], { quantity: 6 })], machine, settings(), {}, { maxIterations: 1 });
+    const result = await nestBuilds([part("a", [50, 50, 10], { quantity: 6 })], machine, settings({ autoOrientation: "density" }), {}, { maxIterations: 1 });
     const build = result.builds[0];
     expect(build.heightMm).toBeLessThan(25);
+  });
+
+  describe("automatic orientation for print quality", () => {
+    const up = (p: Placement): number[] => [p.rotation[6], p.rotation[7], p.rotation[8]];
+
+    it("leans a flat part a little out of XY, about its long side", async () => {
+      // A 120 × 60 × 6 plate, modelled standing on its edge on purpose.
+      const result = await nestBuilds([part("plate", [120, 6, 60], { quantity: 4 })], machine, settings(), {}, { maxIterations: 1 });
+      expect(result.placed).toBe(4);
+      for (const p of result.builds[0].placements) {
+        expect(p.tilted).toBe(true);
+        expect(p.diagonal).toBeUndefined();
+        // The thin dimension (the part's Y) is 15° off vertical...
+        expect(Math.abs(up(p)[1])).toBeCloseTo(Math.cos((15 * Math.PI) / 180), 4);
+        // ...the long dimension (the part's X) lies exactly in the XY plane...
+        expect(up(p)[0]).toBeCloseTo(0, 6);
+        // ...and the build is as tall as the lean makes it, not 60 or 120.
+        const h = p.boundsMm.max[2] - p.boundsMm.min[2];
+        expect(h).toBeCloseTo(6 * Math.cos((15 * Math.PI) / 180) + 60 * Math.sin((15 * Math.PI) / 180), 1);
+      }
+      expect(result.builds[0].spacingViolations).toHaveLength(0);
+    });
+
+    it("follows the tilt setting, and a tilt of zero lays the part flat", async () => {
+      const lean = await nestBuilds([part("plate", [120, 60, 6])], machine, settings({ tiltDeg: 8 }), {}, { maxIterations: 1 });
+      expect(Math.abs(up(lean.builds[0].placements[0])[2])).toBeCloseTo(Math.cos((8 * Math.PI) / 180), 4);
+      const level = await nestBuilds([part("plate", [120, 6, 60])], machine, settings({ tiltDeg: 0 }), {}, { maxIterations: 1 });
+      const p = level.builds[0].placements[0];
+      expect(p.tilted).toBeUndefined();
+      expect(p.boundsMm.max[2] - p.boundsMm.min[2]).toBeCloseTo(6, 3);
+    });
+
+    it("keeps the longest dimension of a part that is not flat out of Z", async () => {
+      // A 200 × 40 × 40 bar loaded standing up.
+      const result = await nestBuilds([part("bar", [40, 40, 200], { quantity: 6 })], machine, settings(), {}, { maxIterations: 1 });
+      expect(result.placed).toBe(6);
+      for (const p of result.builds[0].placements) {
+        expect(p.tilted).toBeUndefined();
+        expect(p.boundsMm.max[2] - p.boundsMm.min[2]).toBeCloseTo(40, 3);
+      }
+    });
+
+    it("leaves the operator's own instruction alone", async () => {
+      for (const patch of [{ orientation: "locked" as const }, { orientation: "flat" as const }, { orientation: "upright" as const }, { keepOrientation: true }]) {
+        const result = await nestBuilds([part("plate", [120, 6, 60], patch)], machine, settings(), {}, { maxIterations: 1 });
+        expect(result.builds[0].placements[0].tilted, JSON.stringify(patch)).toBeUndefined();
+      }
+      const locked = await nestBuilds([part("plate", [120, 6, 60], { orientation: "locked" })], machine, settings(), {}, { maxIterations: 1 });
+      expect(locked.builds[0].placements[0].boundsMm.max[2] - locked.builds[0].placements[0].boundsMm.min[2]).toBeCloseTo(60, 3);
+    });
+
+    it("packs for density alone when asked to", async () => {
+      const result = await nestBuilds([part("plate", [120, 6, 60], { quantity: 4 })], machine, settings({ autoOrientation: "density" }), {}, { maxIterations: 1 });
+      expect(result.builds[0].placements.every((p) => !p.tilted)).toBe(true);
+    });
+
+    it("lays a flat part level when there is no height for the lean", async () => {
+      // Leaning, the sheet stands 76 mm tall; the build is limited to 40.
+      const result = await nestBuilds([part("sheet", [360, 270, 6])], machine, settings({ maxBuildHeightMm: 40 }), {}, { maxIterations: 1 });
+      expect(result.placed).toBe(1);
+      const p = result.builds[0].placements[0];
+      expect(p.tilted).toBeUndefined();
+      expect(p.boundsMm.max[2] - p.boundsMm.min[2]).toBeCloseTo(6, 3);
+    });
+
+    it("keeps the lean through a manual edit of the build", async () => {
+      const parts = [part("plate", [120, 6, 60], { quantity: 2 })];
+      const s = settings();
+      const result = await nestBuilds(parts, machine, s, {}, { maxIterations: 1 });
+      const edited = await editBuild(parts, machine, s, result.builds[0], { mode: "remove", remove: [] });
+      expect(edited.build.placements.every((p) => p.tilted)).toBe(true);
+      expect(edited.build.placements.map((p) => p.boundsMm)).toEqual(result.builds[0].placements.map((p) => p.boundsMm));
+    });
   });
 
   it("is deterministic", async () => {

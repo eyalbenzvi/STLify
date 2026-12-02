@@ -12,6 +12,10 @@ async function nestRisers(page: Page, quantity: number): Promise<void> {
   await openWithParts(page, ["trimesh_idler_riser.stl"], [quantity]);
   await page.getByTestId("nest-to-settings").click();
   await page.getByTestId("nest-budget").fill("0");
+  // These journeys are about moving parts around, and are written for parts
+  // lying level on the floor; the quality lean has its own test below.
+  await page.getByTestId("nest-advanced").locator("> summary").click();
+  await page.getByTestId("nest-auto-orientation").selectOption("density");
   await page.getByTestId("nest-start").click();
   await expect(page.getByTestId("nest-summary")).toContainText(`שובצו ${quantity} מתוך ${quantity}`, { timeout: 120_000 });
 }
@@ -243,3 +247,34 @@ test.describe("on a phone", () => {
     assertQuiet();
   });
 });
+
+test("a flat part with no instruction is leaned for print quality, the result says so, and the lean can be changed or switched off", async ({ page }) => {
+  const assertQuiet = watchForErrors(page);
+  await openWithParts(page, ["trimesh_idler_riser.stl"], [4]);
+  await page.getByTestId("nest-to-settings").click();
+  await page.getByTestId("nest-budget").fill("0");
+  await page.getByTestId("nest-advanced").locator("> summary").click();
+  // Quality is the default, with a 15° lean.
+  await expect(page.getByTestId("nest-auto-orientation")).toHaveValue("quality");
+  await expect(page.getByTestId("nest-tilt-deg")).toHaveValue("15");
+  await page.getByTestId("nest-start").click();
+  await expect(page.getByTestId("nest-summary")).toContainText("שובצו 4 מתוך 4", { timeout: 120_000 });
+  await expect(page.getByTestId("nest-tilt-summary")).toContainText("4 חלקים שטוחים הוטו");
+  // A leaning 16 mm part stands taller than 16 mm.
+  const leaning = Number((await page.getByTestId("kpi-height").innerText()).replace(/[^0-9.]/g, ""));
+  expect(leaning).toBeGreaterThan(25);
+
+  // Density only: the parts lie level again and nothing is reported as leaned.
+  await page.getByTestId("step-settings").click();
+  await page.getByTestId("nest-advanced").locator("> summary").click().catch(() => undefined);
+  await expect(page.getByTestId("nest-auto-orientation")).toBeVisible();
+  await page.getByTestId("nest-auto-orientation").selectOption("density");
+  await expect(page.getByTestId("nest-tilt-deg")).toHaveCount(0);
+  await page.getByTestId("nest-start").click();
+  await expect(page.getByTestId("nest-summary")).toContainText("שובצו 4 מתוך 4", { timeout: 120_000 });
+  await expect(page.getByTestId("nest-tilt-summary")).toHaveCount(0);
+  const level = Number((await page.getByTestId("kpi-height").innerText()).replace(/[^0-9.]/g, ""));
+  expect(level).toBeLessThan(leaning);
+  assertQuiet();
+});
+
